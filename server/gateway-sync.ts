@@ -1,5 +1,6 @@
 import type { GatewayCostProfile } from '../src/partner-business.ts';
-import type { GatewaySyncView } from '../src/domain.ts';
+import { isGatewayProviderId } from '../src/domain.ts';
+import type { GatewayProviderId, GatewaySyncView } from '../src/domain.ts';
 
 export interface GatewayAmountLimits {
   pix: { minCents: number | null; maxCents: number | null } | null;
@@ -7,7 +8,7 @@ export interface GatewayAmountLimits {
 }
 
 export interface GatewayProviderSnapshot {
-  id: string;
+  id: GatewayProviderId;
   configured: boolean;
   excluded: boolean;
   cost: GatewayCostProfile | null;
@@ -20,7 +21,7 @@ export interface GatewayConfigSnapshot {
   generatedAt: number;
   revision: string;
   active: {
-    provider: string;
+    provider: GatewayProviderId;
     suspended: boolean;
     configured: boolean;
     excluded: boolean;
@@ -31,8 +32,8 @@ export interface GatewayConfigSnapshot {
   fallback: {
     enabled: boolean;
     autoSwitch: boolean;
-    order: string[];
-    ticketRouting: { enabled: boolean; rules: { aboveCents: number; gateway: string }[] };
+    order: GatewayProviderId[];
+    ticketRouting: { enabled: boolean; rules: { aboveCents: number; gateway: GatewayProviderId }[] };
   };
 }
 
@@ -98,14 +99,18 @@ export function parseGatewayConfig(value: unknown): GatewayConfigSnapshot {
   }
   const activeValue = active as Record<string, unknown>;
   const fallbackValue = fallback as Record<string, unknown>;
-  if (typeof activeValue.provider !== 'string' || typeof activeValue.suspended !== 'boolean' ||
+  if (!isGatewayProviderId(activeValue.provider) || typeof activeValue.suspended !== 'boolean' ||
       typeof activeValue.configured !== 'boolean' || typeof activeValue.excluded !== 'boolean' ||
       !Array.isArray(fallbackValue.order) || typeof fallbackValue.enabled !== 'boolean' || typeof fallbackValue.autoSwitch !== 'boolean' ||
       !fallbackValue.ticketRouting || typeof fallbackValue.ticketRouting !== 'object') throw new Error('Configuracao de gateway invalida.');
+  const order: GatewayProviderId[] = fallbackValue.order.map(id => {
+    if (!isGatewayProviderId(id)) throw new Error('Configuracao de gateway invalida.');
+    return id;
+  });
   const providers = source.providers.map(raw => {
     if (!raw || typeof raw !== 'object') throw new Error('Gateway invalida.');
     const item = raw as Record<string, unknown>;
-    if (typeof item.id !== 'string' || typeof item.configured !== 'boolean' || typeof item.excluded !== 'boolean' ||
+    if (!isGatewayProviderId(item.id) || typeof item.configured !== 'boolean' || typeof item.excluded !== 'boolean' ||
         (item.pausedUntil !== null && !Number.isSafeInteger(item.pausedUntil))) throw new Error('Gateway invalida.');
     return { id: item.id, configured: item.configured, excluded: item.excluded, cost: cost(item.cost), amountLimits: limits(item.amountLimits), pausedUntil: item.pausedUntil === null ? null : Number(item.pausedUntil) };
   });
@@ -114,10 +119,10 @@ export function parseGatewayConfig(value: unknown): GatewayConfigSnapshot {
   const rules = ticketRouting.rules.map(raw => {
     if (!raw || typeof raw !== 'object') throw new Error('Roteamento de gateway invalido.');
     const item = raw as Record<string, unknown>;
-    if (!Number.isSafeInteger(item.aboveCents) || typeof item.gateway !== 'string') throw new Error('Roteamento de gateway invalido.');
+    if (!Number.isSafeInteger(item.aboveCents) || !isGatewayProviderId(item.gateway)) throw new Error('Roteamento de gateway invalido.');
     return { aboveCents: Number(item.aboveCents), gateway: item.gateway };
   });
-  return { schema: 1, generatedAt: Number(source.generatedAt), revision: source.revision, active: { provider: activeValue.provider, suspended: activeValue.suspended, configured: activeValue.configured, excluded: activeValue.excluded, cost: cost(activeValue.cost), amountLimits: activeValue.amountLimits === null ? null : limits(activeValue.amountLimits) }, providers, fallback: { enabled: fallbackValue.enabled, autoSwitch: fallbackValue.autoSwitch, order: fallbackValue.order.map(String), ticketRouting: { enabled: ticketRouting.enabled, rules } } };
+  return { schema: 1, generatedAt: Number(source.generatedAt), revision: source.revision, active: { provider: activeValue.provider, suspended: activeValue.suspended, configured: activeValue.configured, excluded: activeValue.excluded, cost: cost(activeValue.cost), amountLimits: activeValue.amountLimits === null ? null : limits(activeValue.amountLimits) }, providers, fallback: { enabled: fallbackValue.enabled, autoSwitch: fallbackValue.autoSwitch, order, ticketRouting: { enabled: ticketRouting.enabled, rules } } };
 }
 
 export class GatewayConfigSync {

@@ -1,6 +1,11 @@
 import type { PartnerBusinessSummary } from './partner-business.ts';
 export type Period = 'today' | 'yesterday' | 'week' | 'month' | 'all';
 export type AccountKind = 'attendant' | 'partner';
+export type CheckoutDomain = 'bravus' | 'biotwo' | 'raizbruta';
+export type GatewayProviderId = 'gestao' | 'poseidon' | 'beehive';
+export const gatewayProviderIds: GatewayProviderId[] = ['gestao', 'poseidon', 'beehive'];
+export function isGatewayProviderId(value: unknown): value is GatewayProviderId { return typeof value === 'string' && gatewayProviderIds.some(provider => provider === value); }
+export function defaultCheckoutDomain(accountKind?: AccountKind): CheckoutDomain { return accountKind === 'partner' ? 'raizbruta' : 'bravus'; }
 export type PixType = '' | 'email' | 'cpf' | 'cnpj' | 'phone' | 'random';
 export type PayoutStatus = 'pending' | 'paid' | 'cancelled';
 export type SaleStatus = 'pending' | 'approved' | 'rejected';
@@ -8,7 +13,7 @@ export const saleStatusLabels: Record<SaleStatus, string> = { pending: 'Em anál
 export const periodLabels: Record<Period, string> = { today: 'Hoje', yesterday: 'Ontem', week: 'Últimos 7 dias', month: 'Este mês', all: 'Todo o período' };
 export const pixLabels: Record<PixType, string> = { '': 'Selecione o tipo', email: 'E-mail', cpf: 'CPF', cnpj: 'CNPJ', phone: 'Telefone', random: 'Chave aleatória' };
 export interface PartnerFeeRule { effectiveFrom: string; feeBps: number; fixedFeeCents: number }
-export interface Profile { id: string; accountKind?: AccountKind; partnerFeeRules?: PartnerFeeRule[]; name: string; email: string; phone: string; pixType: PixType; pixKey: string; pixOwner: string; commissionBps: number; photoUrl: string; saleAlertTemplate: string }
+export interface Profile { id: string; accountKind?: AccountKind; checkoutDomain?: CheckoutDomain; gatewayProvider?: GatewayProviderId | null; partnerFeeRules?: PartnerFeeRule[]; name: string; email: string; phone: string; pixType: PixType; pixKey: string; pixOwner: string; commissionBps: number; photoUrl: string; saleAlertTemplate: string }
 export interface CheckoutTier { aboveAmountCents: number; feeBps: number; fixedFeeCents: number }
 export interface CheckoutTierInput { aboveAmount: string; fee: string; fixedFee: string }
 export interface Checkout { id: string; name: string; feeBps: number; fixedFeeCents: number; minAmountCents: number; higherTier: CheckoutTier | null; maxAmountCents: number | null }
@@ -29,21 +34,22 @@ export interface SaleBatch { date: string; sales: SaleInput[] }
 export interface Finance { grossCents: number; feeCents: number; transactionFeeCents: number; gatewayFeeCents: number; businessGatewayFeeCents: number; withdrawalFeeCents: number; businessShareCents: number; adsCents: number; commissionCents: number; availableCents: number; pendingPayoutCents: number; paidPayoutCents: number; paidPayoutNetCents: number; debtCents: number; count: number; pendingSalesCount: number; pendingSalesCents: number; rejectedSalesCount: number }
 export interface Portal { maxRequestBytes?: number; profile: Profile; checkouts: Checkout[]; sales: Sale[]; payouts: Payout[]; finance: Finance; marketing?: MarketingReport; today: string; manualSales?: boolean }
 export interface RankingEntry { id: string; name: string; photoUrl: string; grossCents: number; count: number; mine: boolean }
-export interface AdminAttendant extends Pick<Profile, 'pixType' | 'pixKey' | 'pixOwner' | 'partnerFeeRules'> { id: string; accountKind?: AccountKind; name: string; active: boolean; canDelete?: boolean; commissionBps: number; createdAt: string; salesCount: number; grossCents: number; finance: Finance; marketing?: MarketingReport; business?: PartnerBusinessSummary }
+export interface AdminAttendant extends Pick<Profile, 'pixType' | 'pixKey' | 'pixOwner' | 'partnerFeeRules'> { id: string; accountKind?: AccountKind; checkoutDomain?: CheckoutDomain; gatewayProvider?: GatewayProviderId | null; name: string; active: boolean; canDelete?: boolean; commissionBps: number; createdAt: string; salesCount: number; grossCents: number; finance: Finance; marketing?: MarketingReport; business?: PartnerBusinessSummary }
 export interface AdminPayout extends Payout { attendantId: string; attendantName: string; pixType: PixType; pixKey: string; pixOwner: string }
+export interface AdminGatewayProvider { id: GatewayProviderId; configured: boolean; excluded: boolean; pausedUntil: number | null }
 export interface GatewaySyncView {
   configured: boolean;
   state: 'not_configured' | 'synced' | 'stale' | 'error';
   revision: string | null;
   fetchedAt: string | null;
   error: string | null;
-  activeProvider: string | null;
+  activeProvider: GatewayProviderId | null;
   activeCost: { basisPoints: number; fixedCents: number; rounding: 'nearest' | 'up' } | null;
   activeMinAmountCents: number | null;
   activeMaxAmountCents: number | null;
-  fallback: { enabled: boolean; autoSwitch: boolean; order: string[] } | null;
+  fallback: { enabled: boolean; autoSwitch: boolean; order: GatewayProviderId[] } | null;
 }
-export interface AdminDashboard { attendants: AdminAttendant[]; payouts: AdminPayout[]; checkouts: Checkout[]; pendingSalesCount: number; todayAdsCents: number; costs: AdminCost[]; gatewaySync?: GatewaySyncView }
+export interface AdminDashboard { attendants: AdminAttendant[]; payouts: AdminPayout[]; checkouts: Checkout[]; pendingSalesCount: number; todayAdsCents: number; costs: AdminCost[]; gatewaySync?: GatewaySyncView; gatewayProviders?: AdminGatewayProvider[] }
 export interface Invitation { attendantId: string; accountKind?: AccountKind; name: string; token: string }
 export interface DemoData { version: 1; settlementVersion?: 1; manualPayoutsVersion?: 1; submittedBatches?: Record<string, { hash: string; count: number }>; profile: Profile; sales: Sale[]; payouts: Payout[]; costs: DailyCost[]; receipts: Record<string, ReceiptInput> }
 export const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;

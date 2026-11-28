@@ -10,6 +10,7 @@ export const auditActions = {
   'payout.cancelled': 'Repasse cancelado', 'attendant.created': 'Atendente cadastrado',
   'attendant.access_changed': 'Acesso alterado', 'attendant.token_rotated': 'Token renovado',
   'attendant.deleted': 'Cadastro revogado excluído',
+  'attendant.routing_updated': 'Checkout e gateway da conta alterados',
   'attendant.rule_updated': 'Regra financeira da conta alterada',
   'partner.sale_repriced': 'Taxa da venda do parceiro recalculada',
   'partner.sale_tariff_updated': 'Venda do parceiro atualizada para 12% + R$ 2,00',

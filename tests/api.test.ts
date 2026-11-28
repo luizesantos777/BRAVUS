@@ -70,11 +70,19 @@ assert.equal(attendantCheckoutUrl(anotherPartner.id, 'partner'), `https://raizbr
   const first = await lookup(a.id);
   assert.equal(first.status, 200);
   assert.equal(first.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(await first.json(), { name: 'Ana Teste', kind: 'attendant' });
-  assert.deepEqual(await (await lookup(b.id)).json(), { name: 'Bruno Teste', kind: 'attendant' });
-  assert.deepEqual(await (await lookup(partner.id)).json(), { name: 'Parceiro Teste', kind: 'partner' });
+  assert.deepEqual(await first.json(), { name: 'Ana Teste', kind: 'attendant', checkoutDomain: 'bravus', gatewayProvider: null });
+  assert.deepEqual(await (await lookup(b.id)).json(), { name: 'Bruno Teste', kind: 'attendant', checkoutDomain: 'bravus', gatewayProvider: null });
+  assert.deepEqual(await (await lookup(partner.id)).json(), { name: 'Parceiro Teste', kind: 'partner', checkoutDomain: 'raizbruta', gatewayProvider: null });
+  assert.equal((await call(`/api/admin/attendants/${a.id}/routing`, adminKey, { method: 'PATCH', body: JSON.stringify({ checkoutDomain: 'invalid', gatewayProvider: 'unknown' }) })).status, 400);
+  assert.equal((await call(`/api/admin/attendants/${a.id}/routing`, adminKey, { method: 'PATCH', body: JSON.stringify({ checkoutDomain: 'biotwo', gatewayProvider: 'poseidon' }) })).status, 200);
+  assert.deepEqual(await (await lookup(a.id)).json(), { name: 'Ana Teste', kind: 'attendant', checkoutDomain: 'biotwo', gatewayProvider: 'poseidon' });
+  assert.equal(attendantCheckoutUrl(a.id, 'attendant', 'biotwo'), `https://biotwoconfeccoes.online/a/${a.id}`);
+  const dashboard = await (await call('/api/admin/dashboard', adminKey)).json();
+  assert.equal(dashboard.attendants.find((item: { id: string }) => item.id === a.id).checkoutDomain, 'biotwo');
+  assert.equal(dashboard.attendants.find((item: { id: string }) => item.id === a.id).gatewayProvider, 'poseidon');
+  assert.equal(Number((await store.sql.prepare("SELECT COUNT(*) AS count FROM audit_events WHERE action = 'attendant.routing_updated' AND target_id = ?").get(a.id))!.count), 1);
   await store.rotateToken(a.id);
-  assert.deepEqual(await (await lookup(a.id)).json(), { name: 'Ana Teste', kind: 'attendant' });
+  assert.deepEqual(await (await lookup(a.id)).json(), { name: 'Ana Teste', kind: 'attendant', checkoutDomain: 'biotwo', gatewayProvider: 'poseidon' });
   await store.setAttendantActive(a.id, { active: false });
   await store.setAttendantActive(partner.id, { active: false });
   for (const id of [a.id, partner.id, '11111111-2222-4333-8444-555555555555', 'invalid-id', tokenA, '']) {
@@ -291,7 +299,7 @@ test('gateway do parceiro já configurado com teto de R$ 1.000 migra para R$ 3.0
     store.close(); store = undefined; store = await PortalStore.open(file);
     const checkout = (await store.checkoutsFor(auth))[0];
     assert.equal(checkout.maxAmountCents, 300000); assert.equal(checkout.feeBps, 1200); assert.equal(checkout.fixedFeeCents, 0);
-    assert.deepEqual(await store.profile(auth), { ...profile, accountKind: 'partner', commissionBps: 10000 }); assert.deepEqual(await store.sales(auth), previousSales); assert.deepEqual(await store.checkoutsFor({ id: other.id }), globals);
+    assert.deepEqual(await store.profile(auth), { ...profile, accountKind: 'partner', checkoutDomain: 'raizbruta', commissionBps: 10000 }); assert.deepEqual(await store.sales(auth), previousSales); assert.deepEqual(await store.checkoutsFor({ id: other.id }), globals);
     const auditCount = async () => Number((await store!.sql.prepare("SELECT COUNT(*) AS count FROM audit_events WHERE action = 'checkout.updated' AND target_id = ?").get(checkoutId))!.count);
     assert.equal(await auditCount(), 2);
     const renewed = await store.rotateToken(partner.id);

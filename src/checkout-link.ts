@@ -1,12 +1,18 @@
-import type { AccountKind } from './domain.ts';
+import { defaultCheckoutDomain } from './domain.ts';
+import type { AccountKind, CheckoutDomain } from './domain.ts';
 
 export const CHECKOUT_ORIGIN = 'https://pagamento.bravuspix.shop';
-const RAIZBRUTA_CHECKOUT_ORIGIN = 'https://raizbruta.shop';
+export const BIOTWO_CHECKOUT_ORIGIN = 'https://biotwoconfeccoes.online';
+export const RAIZBRUTA_CHECKOUT_ORIGIN = 'https://raizbruta.shop';
+export const checkoutOrigins: Record<CheckoutDomain, string> = {
+  bravus: CHECKOUT_ORIGIN,
+  biotwo: BIOTWO_CHECKOUT_ORIGIN,
+  raizbruta: RAIZBRUTA_CHECKOUT_ORIGIN,
+};
 
 export const GENERAL_CHECKOUT_URL = `${CHECKOUT_ORIGIN}/checkout`;
 export const isCheckoutAttendantId = (id: string) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
 
-export function attendantCheckoutUrl(id: string, accountKind: AccountKind = 'attendant'): string | null {
-  const origin = accountKind === 'partner' ? RAIZBRUTA_CHECKOUT_ORIGIN : CHECKOUT_ORIGIN;
-  return isCheckoutAttendantId(id) ? `${origin}/a/${id}` : null;
+export function attendantCheckoutUrl(id: string, accountKind: AccountKind = 'attendant', domain: CheckoutDomain = defaultCheckoutDomain(accountKind)): string | null {
+  return isCheckoutAttendantId(id) ? `${checkoutOrigins[domain]}/a/${id}` : null;
 }

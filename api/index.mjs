@@ -182,6 +182,13 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 // src/domain.ts
+var gatewayProviderIds = ["gestao", "poseidon", "beehive"];
+function isGatewayProviderId(value) {
+  return typeof value === "string" && gatewayProviderIds.some((provider) => provider === value);
+}
+function defaultCheckoutDomain(accountKind) {
+  return accountKind === "partner" ? "raizbruta" : "bravus";
+}
 var periodLabels = { today: "Hoje", yesterday: "Ontem", week: "\xDAltimos 7 dias", month: "Este m\xEAs", all: "Todo o per\xEDodo" };
 var pixLabels = { "": "Selecione o tipo", email: "E-mail", cpf: "CPF", cnpj: "CNPJ", phone: "Telefone", random: "Chave aleat\xF3ria" };
 var MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
@@ -657,6 +664,8 @@ var PortalStore = class _PortalStore {
       if (!profileColumns.has("account_kind")) await store.sql.exec("ALTER TABLE attendants ADD COLUMN account_kind TEXT NOT NULL DEFAULT 'attendant' CHECK(account_kind IN ('attendant','partner'))");
       if (!profileColumns.has("photo_url")) await store.sql.exec("ALTER TABLE attendants ADD COLUMN photo_url TEXT NOT NULL DEFAULT ''");
       if (!profileColumns.has("sale_alert_template")) await store.sql.exec("ALTER TABLE attendants ADD COLUMN sale_alert_template TEXT NOT NULL DEFAULT '\u2705 Venda de {valor} lan\xE7ada com sucesso!'");
+      if (!profileColumns.has("checkout_domain")) await store.sql.exec("ALTER TABLE attendants ADD COLUMN checkout_domain TEXT CHECK(checkout_domain IS NULL OR checkout_domain IN ('bravus','biotwo','raizbruta'))");
+      if (!profileColumns.has("gateway_provider")) await store.sql.exec("ALTER TABLE attendants ADD COLUMN gateway_provider TEXT CHECK(gateway_provider IS NULL OR gateway_provider IN ('gestao','poseidon','beehive'))");
       await store.sql.exec("CREATE TABLE IF NOT EXISTS push_subscriptions (endpoint_hash TEXT PRIMARY KEY, attendant_id TEXT NOT NULL REFERENCES attendants(id), subscription TEXT NOT NULL)");
       await store.sql.exec("CREATE TABLE IF NOT EXISTS admin_push_subscriptions (endpoint_hash TEXT PRIMARY KEY, admin_scope TEXT NOT NULL, subscription TEXT NOT NULL)");
       const columns = new Set((await store.sql.prepare("PRAGMA table_info(checkouts)").all()).map((column) => column.name));
@@ -814,7 +823,7 @@ var PortalStore = class _PortalStore {
   }
   async adminDashboard() {
     return this.sql.transaction(async (db) => {
-      const rows2 = await db.prepare(`SELECT id, name, account_kind AS accountKind, partner_fee_rules AS partnerFeeRules, active, pix_type AS pixType, pix_key AS pixKey, pix_owner AS pixOwner, commission_bps AS commissionBps, created_at AS createdAt, active = 0 AND NOT (${accountHistorySql}) AS canDelete FROM attendants a ORDER BY created_at DESC`).all();
+      const rows2 = await db.prepare(`SELECT id, name, account_kind AS accountKind, checkout_domain AS checkoutDomain, gateway_provider AS gatewayProvider, partner_fee_rules AS partnerFeeRules, active, pix_type AS pixType, pix_key AS pixKey, pix_owner AS pixOwner, commission_bps AS commissionBps, created_at AS createdAt, active = 0 AND NOT (${accountHistorySql}) AS canDelete FROM attendants a ORDER BY created_at DESC`).all();
       const sales = await db.prepare("SELECT attendant_id AS attendantId, date, status, amount_cents AS amountCents, fee_cents AS feeCents, gateway_cost_cents AS gatewayCostCents, attendant_fee_cents AS attendantFeeCents, commission_bps AS commissionBps, commission_mode AS commissionMode FROM sales").all();
       const payouts = await db.prepare(`SELECT p.id, p.attendant_id AS attendantId, a.name AS attendantName, p.amount_cents AS amountCents, p.withdrawal_fee_cents AS withdrawalFeeCents, p.gateway_fee_cents AS gatewayFeeCents, p.status, p.requested_at AS requestedAt, p.paid_at AS paidAt, p.note, p.pix_type AS pixType, p.pix_key AS pixKey, p.pix_owner AS pixOwner FROM payouts p JOIN attendants a ON a.id = p.attendant_id ORDER BY p.requested_at DESC`).all();
       const costs = await db.prepare("SELECT c.attendant_id AS attendantId, a.name AS attendantName, c.date, c.ads_cents AS adsCents, c.withdrawal_fee_cents AS withdrawalFeeCents FROM costs c JOIN attendants a ON a.id = c.attendant_id ORDER BY c.date DESC, a.name").all();
@@ -832,9 +841,9 @@ var PortalStore = class _PortalStore {
       const attendants = rows2.map((row) => {
         const records = ownSales.get(String(row.id)) ?? [];
         const finance = calculateFinance(records, ownCosts.get(String(row.id)) ?? [], ownPayouts.get(String(row.id)) ?? [], "all", today, row.accountKind);
-        return { ...row, partnerFeeRules: JSON.parse(String(row.partnerFeeRules)), active: row.active === 1, canDelete: row.canDelete === 1, salesCount: records.length, grossCents: records.reduce((sum, sale) => sum + sale.amountCents, 0), finance, ...row.accountKind === "partner" ? { marketing: calculateMarketing(finance, ownPartnerAds.get(String(row.id)) ?? [], "all", today), business: calculatePartnerBusiness(records, "all", today, this.gatewayConfig?.active.cost) } : {} };
+        return { ...row, checkoutDomain: row.checkoutDomain ?? defaultCheckoutDomain(row.accountKind), gatewayProvider: row.gatewayProvider === null || isGatewayProviderId(row.gatewayProvider) ? row.gatewayProvider : null, partnerFeeRules: JSON.parse(String(row.partnerFeeRules)), active: row.active === 1, canDelete: row.canDelete === 1, salesCount: records.length, grossCents: records.reduce((sum, sale) => sum + sale.amountCents, 0), finance, ...row.accountKind === "partner" ? { marketing: calculateMarketing(finance, ownPartnerAds.get(String(row.id)) ?? [], "all", today), business: calculatePartnerBusiness(records, "all", today, this.gatewayConfig?.active.cost) } : {} };
       });
-      return { attendants, payouts, checkouts: await new _PortalStore(db, this.gatewayConfig, this.gatewaySyncView).checkouts(), costs: costs.slice(0, 100), pendingSalesCount: sales.filter((sale) => sale.status === "pending").length, todayAdsCents: costs.filter((cost2) => cost2.date === today).reduce((sum, cost2) => sum + cost2.adsCents, 0), ...this.gatewaySyncView ? { gatewaySync: this.gatewaySyncView } : {} };
+      return { attendants, payouts, checkouts: await new _PortalStore(db, this.gatewayConfig, this.gatewaySyncView).checkouts(), costs: costs.slice(0, 100), pendingSalesCount: sales.filter((sale) => sale.status === "pending").length, todayAdsCents: costs.filter((cost2) => cost2.date === today).reduce((sum, cost2) => sum + cost2.adsCents, 0), ...this.gatewaySyncView ? { gatewaySync: this.gatewaySyncView } : {}, ...this.gatewayConfig ? { gatewayProviders: this.gatewayConfig.providers.map(({ id, configured, excluded, pausedUntil }) => ({ id, configured, excluded, pausedUntil })) } : {} };
     }, "read");
   }
   async adminSales(status = "pending", attendantId = "", pageValue = "1") {
@@ -1044,6 +1053,25 @@ var PortalStore = class _PortalStore {
       return { saved: true };
     });
   }
+  async adminSetRouting(id, input, actor = systemActor) {
+    const data = this.adminFields(input);
+    return this.withTransaction(async (store) => {
+      const current = await store.sql.prepare("SELECT id, name, account_kind AS accountKind, checkout_domain AS checkoutDomain, gateway_provider AS gatewayProvider FROM attendants WHERE id = ?").get(id);
+      if (!current) throw new PortalError(404, "Atendente n\xE3o encontrado.");
+      const checkoutDomain = data.checkoutDomain === "bravus" || data.checkoutDomain === "biotwo" || data.checkoutDomain === "raizbruta" ? data.checkoutDomain : invalid("Escolha um checkout v\xE1lido.");
+      const selectedGateway = data.gatewayProvider;
+      const gatewayProvider = selectedGateway === "" || selectedGateway === null ? null : isGatewayProviderId(selectedGateway) ? selectedGateway : invalid("Escolha uma gateway v\xE1lida ou use a gateway global.");
+      const previousDomain = current.checkoutDomain === "bravus" || current.checkoutDomain === "biotwo" || current.checkoutDomain === "raizbruta" ? current.checkoutDomain : defaultCheckoutDomain(current.accountKind);
+      const before = {
+        checkoutDomain: previousDomain,
+        gatewayProvider: isGatewayProviderId(current.gatewayProvider) ? current.gatewayProvider : null
+      };
+      const after = { checkoutDomain, gatewayProvider };
+      await store.sql.prepare("UPDATE attendants SET checkout_domain = ?, gateway_provider = ? WHERE id = ?").run(checkoutDomain, gatewayProvider, id);
+      await store.audit(actor, "attendant.routing_updated", id, String(current.name), before, after);
+      return { saved: true };
+    });
+  }
   async adminSetCheckout(id, input, actor = systemActor) {
     const data = this.adminFields(input);
     return this.withTransaction(async (store) => {
@@ -1100,13 +1128,19 @@ var PortalStore = class _PortalStore {
     return { id: String(row.id) };
   }
   async profile(auth) {
-    const row = await this.sql.prepare("SELECT id, name, account_kind, partner_fee_rules, email, phone, pix_type, pix_key, pix_owner, commission_bps, photo_url, sale_alert_template FROM attendants WHERE id = ?").get(auth.id);
+    const row = await this.sql.prepare("SELECT id, name, account_kind, checkout_domain, gateway_provider, partner_fee_rules, email, phone, pix_type, pix_key, pix_owner, commission_bps, photo_url, sale_alert_template FROM attendants WHERE id = ?").get(auth.id);
     if (!row) throw new PortalError(401, "Atendente n\xE3o encontrado pelo token informado.");
-    return { id: row.id, name: row.name, accountKind: row.account_kind, partnerFeeRules: JSON.parse(row.partner_fee_rules), email: row.email, phone: row.phone, pixType: row.pix_type, pixKey: row.pix_key, pixOwner: row.pix_owner, commissionBps: row.commission_bps, photoUrl: row.photo_url, saleAlertTemplate: row.sale_alert_template || DEFAULT_SALE_ALERT };
+    return { id: row.id, name: row.name, accountKind: row.account_kind, checkoutDomain: row.checkout_domain ?? defaultCheckoutDomain(row.account_kind), gatewayProvider: row.gateway_provider, partnerFeeRules: JSON.parse(row.partner_fee_rules), email: row.email, phone: row.phone, pixType: row.pix_type, pixKey: row.pix_key, pixOwner: row.pix_owner, commissionBps: row.commission_bps, photoUrl: row.photo_url, saleAlertTemplate: row.sale_alert_template || DEFAULT_SALE_ALERT };
   }
   async checkoutAttendant(id) {
-    const row = await this.sql.prepare("SELECT name, account_kind FROM attendants WHERE id = ? AND active = 1").get(id);
-    return row ? { name: String(row.name), kind: row.account_kind === "partner" ? "partner" : "attendant" } : null;
+    const row = await this.sql.prepare("SELECT name, account_kind, checkout_domain, gateway_provider FROM attendants WHERE id = ? AND active = 1").get(id);
+    if (!row) return null;
+    return {
+      name: String(row.name),
+      kind: row.account_kind === "partner" ? "partner" : "attendant",
+      checkoutDomain: row.checkout_domain === "bravus" || row.checkout_domain === "biotwo" || row.checkout_domain === "raizbruta" ? row.checkout_domain : defaultCheckoutDomain(row.account_kind === "partner" ? "partner" : "attendant"),
+      gatewayProvider: isGatewayProviderId(row.gateway_provider) ? row.gateway_provider : null
+    };
   }
   async checkouts() {
     return (await this.sql.prepare("SELECT * FROM checkouts ORDER BY rowid").all()).map((row) => ({ id: String(row.id), name: String(row.name), feeBps: Number(row.fee_bps), fixedFeeCents: Number(row.fixed_fee_cents), minAmountCents: Number(row.min_amount_cents), maxAmountCents: row.max_amount_cents == null ? null : Number(row.max_amount_cents), higherTier: row.tier_above_cents == null ? null : { aboveAmountCents: Number(row.tier_above_cents), feeBps: Number(row.tier_fee_bps), fixedFeeCents: Number(row.tier_fixed_fee_cents) } }));
@@ -1402,6 +1436,7 @@ var auditActions = {
   "attendant.access_changed": "Acesso alterado",
   "attendant.token_rotated": "Token renovado",
   "attendant.deleted": "Cadastro revogado exclu\xEDdo",
+  "attendant.routing_updated": "Checkout e gateway da conta alterados",
   "attendant.rule_updated": "Regra financeira da conta alterada",
   "partner.sale_repriced": "Taxa da venda do parceiro recalculada",
   "partner.sale_tariff_updated": "Venda do parceiro atualizada para 12% + R$ 2,00",
@@ -1732,7 +1767,7 @@ function createPortalHandler(store, options = {}) {
             else throw new PortalError(404, "Recurso administrativo n\xE3o encontrado.");
             return;
           }
-          const route = url.pathname.match(/^\/api\/admin\/(attendants|payouts|checkouts|sales)\/([a-zA-Z0-9_-]+)(?:\/(token|costs|rate|cancel))?$/);
+          const route = url.pathname.match(/^\/api\/admin\/(attendants|payouts|checkouts|sales)\/([a-zA-Z0-9_-]+)(?:\/(token|costs|rate|routing|cancel))?$/);
           if (url.pathname === "/api/admin/dashboard" && request.method === "GET") {
             if (options.backups && url.searchParams.get("refresh") !== "1") await options.backups.run("daily").catch(() => void 0);
             json(response, 200, await store.adminDashboard());
@@ -1753,6 +1788,7 @@ function createPortalHandler(store, options = {}) {
             await store.adminSetCosts(route[2], await readJson(request, options.bodyLimit), actor);
             json(response, 200, { saved: true });
           } else if (route?.[1] === "attendants" && route[3] === "rate" && request.method === "PATCH") json(response, 200, await store.adminSetRate(route[2], await readJson(request, options.bodyLimit), actor));
+          else if (route?.[1] === "attendants" && route[3] === "routing" && request.method === "PATCH") json(response, 200, await store.adminSetRouting(route[2], await readJson(request, options.bodyLimit), actor));
           else if (route?.[1] === "attendants" && !route[3] && request.method === "PATCH") {
             await store.setAttendantActive(route[2], await readJson(request, options.bodyLimit), actor);
             json(response, 200, { saved: true });
@@ -2053,7 +2089,7 @@ async function importArchive(db, archive) {
     for (const name of TABLES) {
       const table = archive.tables.find((item) => item.name === name);
       const expected = (await connection.prepare(`PRAGMA table_info(${name})`).all()).map((column) => String(column.name));
-      const optional = name === "attendants" ? ["account_kind", "partner_fee_rules"] : name === "costs" ? ["partner_ads_cents"] : name === "sales" ? ["gateway_cost_cents"] : [];
+      const optional = name === "attendants" ? ["account_kind", "partner_fee_rules", "checkout_domain", "gateway_provider"] : name === "costs" ? ["partner_ads_cents"] : name === "sales" ? ["gateway_cost_cents"] : [];
       const required = Array.isArray(table.columns) ? expected.filter((column) => !optional.includes(column) || table.columns.includes(column)) : expected;
       if (!Array.isArray(table.columns) || table.columns.length !== required.length || new Set(table.columns).size !== required.length || table.columns.some((column) => !required.includes(column)) || !Array.isArray(table.rows)) throw new Error("Invalid backup columns");
       const statement = connection.prepare(`INSERT INTO ${name} (${table.columns.map((column) => '"' + column + '"').join(",")}) VALUES (${table.columns.map(() => "?").join(",")})`);
@@ -2245,11 +2281,15 @@ function parseGatewayConfig(value) {
   }
   const activeValue = active;
   const fallbackValue = fallback;
-  if (typeof activeValue.provider !== "string" || typeof activeValue.suspended !== "boolean" || typeof activeValue.configured !== "boolean" || typeof activeValue.excluded !== "boolean" || !Array.isArray(fallbackValue.order) || typeof fallbackValue.enabled !== "boolean" || typeof fallbackValue.autoSwitch !== "boolean" || !fallbackValue.ticketRouting || typeof fallbackValue.ticketRouting !== "object") throw new Error("Configuracao de gateway invalida.");
+  if (!isGatewayProviderId(activeValue.provider) || typeof activeValue.suspended !== "boolean" || typeof activeValue.configured !== "boolean" || typeof activeValue.excluded !== "boolean" || !Array.isArray(fallbackValue.order) || typeof fallbackValue.enabled !== "boolean" || typeof fallbackValue.autoSwitch !== "boolean" || !fallbackValue.ticketRouting || typeof fallbackValue.ticketRouting !== "object") throw new Error("Configuracao de gateway invalida.");
+  const order = fallbackValue.order.map((id) => {
+    if (!isGatewayProviderId(id)) throw new Error("Configuracao de gateway invalida.");
+    return id;
+  });
   const providers = source.providers.map((raw) => {
     if (!raw || typeof raw !== "object") throw new Error("Gateway invalida.");
     const item = raw;
-    if (typeof item.id !== "string" || typeof item.configured !== "boolean" || typeof item.excluded !== "boolean" || item.pausedUntil !== null && !Number.isSafeInteger(item.pausedUntil)) throw new Error("Gateway invalida.");
+    if (!isGatewayProviderId(item.id) || typeof item.configured !== "boolean" || typeof item.excluded !== "boolean" || item.pausedUntil !== null && !Number.isSafeInteger(item.pausedUntil)) throw new Error("Gateway invalida.");
     return { id: item.id, configured: item.configured, excluded: item.excluded, cost: cost(item.cost), amountLimits: limits(item.amountLimits), pausedUntil: item.pausedUntil === null ? null : Number(item.pausedUntil) };
   });
   const ticketRouting = fallbackValue.ticketRouting;
@@ -2257,10 +2297,10 @@ function parseGatewayConfig(value) {
   const rules = ticketRouting.rules.map((raw) => {
     if (!raw || typeof raw !== "object") throw new Error("Roteamento de gateway invalido.");
     const item = raw;
-    if (!Number.isSafeInteger(item.aboveCents) || typeof item.gateway !== "string") throw new Error("Roteamento de gateway invalido.");
+    if (!Number.isSafeInteger(item.aboveCents) || !isGatewayProviderId(item.gateway)) throw new Error("Roteamento de gateway invalido.");
     return { aboveCents: Number(item.aboveCents), gateway: item.gateway };
   });
-  return { schema: 1, generatedAt: Number(source.generatedAt), revision: source.revision, active: { provider: activeValue.provider, suspended: activeValue.suspended, configured: activeValue.configured, excluded: activeValue.excluded, cost: cost(activeValue.cost), amountLimits: activeValue.amountLimits === null ? null : limits(activeValue.amountLimits) }, providers, fallback: { enabled: fallbackValue.enabled, autoSwitch: fallbackValue.autoSwitch, order: fallbackValue.order.map(String), ticketRouting: { enabled: ticketRouting.enabled, rules } } };
+  return { schema: 1, generatedAt: Number(source.generatedAt), revision: source.revision, active: { provider: activeValue.provider, suspended: activeValue.suspended, configured: activeValue.configured, excluded: activeValue.excluded, cost: cost(activeValue.cost), amountLimits: activeValue.amountLimits === null ? null : limits(activeValue.amountLimits) }, providers, fallback: { enabled: fallbackValue.enabled, autoSwitch: fallbackValue.autoSwitch, order, ticketRouting: { enabled: ticketRouting.enabled, rules } } };
 }
 var GatewayConfigSync = class {
   url;

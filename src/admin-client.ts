@@ -2,7 +2,7 @@ import { demoAdminRequest } from './demo-admin.ts';
 import { readDemoData } from './demo-store.ts';
 import { ApiError } from './client.ts';
 import { publicAssetUrl } from './pwa.ts';
-import type { AccountKind, AdminDashboard, AdminSalesPage, CheckoutTierInput, DailyCost, Invitation, SaleStatus } from './domain.ts';
+import type { AccountKind, AdminDashboard, AdminSalesPage, CheckoutDomain, CheckoutTierInput, DailyCost, GatewayProviderId, Invitation, SaleStatus } from './domain.ts';
 import { financialCsv } from './admin-domain.ts';
 import type { AuditPage, BackupRecord, BackupStatus, FinancialReport } from './admin-domain.ts';
 import { receiptViewFromBlob, receiptViewFromInput } from './receipts.ts';
@@ -73,6 +73,7 @@ export class AdminClient {
   rotateToken(id: string) { return this.request<Invitation>(`/attendants/${id}/token`, 'POST'); }
   setActive(id: string, active: boolean) { return this.request(`/attendants/${id}`, 'PATCH', { active }); }
   setRate(id: string, rate: { commission?: string; fee?: string; fixedFee?: string }) { return this.request(`/attendants/${id}/rate`, 'PATCH', rate); }
+  setRouting(id: string, checkoutDomain: CheckoutDomain, gatewayProvider: GatewayProviderId | '') { return this.request(`/attendants/${id}/routing`, 'PATCH', { checkoutDomain, gatewayProvider }); }
   deleteAccount(id: string) { return this.request(`/attendants/${id}`, 'DELETE'); }
   costs(id: string, date: string) { return this.request<DailyCost>(`/attendants/${id}/costs?date=${encodeURIComponent(date)}`); }
   setCosts(id: string, date: string, ads: string, withdrawalFee: string) { return this.request(`/attendants/${id}/costs`, 'POST', { date, ads, withdrawalFee }); }

@@ -151,7 +151,7 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
             else throw new PortalError(404, 'Recurso administrativo não encontrado.');
             return;
           }
-          const route = url.pathname.match(/^\/api\/admin\/(attendants|payouts|checkouts|sales)\/([a-zA-Z0-9_-]+)(?:\/(token|costs|rate|cancel))?$/);
+          const route = url.pathname.match(/^\/api\/admin\/(attendants|payouts|checkouts|sales)\/([a-zA-Z0-9_-]+)(?:\/(token|costs|rate|routing|cancel))?$/);
           if (url.pathname === '/api/admin/dashboard' && request.method === 'GET') {
             if (options.backups && url.searchParams.get('refresh') !== '1') await options.backups.run('daily').catch(() => undefined);
             json(response, 200, (await store.adminDashboard()));
@@ -172,6 +172,7 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
           }
           else if (route?.[1] === 'attendants' && route[3] === 'costs' && request.method === 'POST') { (await store.adminSetCosts(route[2], await readJson(request, options.bodyLimit), actor)); json(response, 200, { saved: true }); }
           else if (route?.[1] === 'attendants' && route[3] === 'rate' && request.method === 'PATCH') json(response, 200, await store.adminSetRate(route[2], await readJson(request, options.bodyLimit), actor));
+          else if (route?.[1] === 'attendants' && route[3] === 'routing' && request.method === 'PATCH') json(response, 200, await store.adminSetRouting(route[2], await readJson(request, options.bodyLimit), actor));
           else if (route?.[1] === 'attendants' && !route[3] && request.method === 'PATCH') { (await store.setAttendantActive(route[2], await readJson(request, options.bodyLimit), actor)); json(response, 200, { saved: true }); }
           else if (route?.[1] === 'attendants' && !route[3] && request.method === 'DELETE') json(response, 200, await store.deleteRevokedAccount(route[2], actor));
           else if (route?.[1] === 'checkouts' && !route[3] && request.method === 'PATCH') { (await store.adminSetCheckout(route[2], await readJson(request, options.bodyLimit), actor)); json(response, 200, { saved: true }); }

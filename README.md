@@ -88,6 +88,15 @@ Na Vercel, cada envio tem limite de **4 MB de JSON**, respeitando o limite da pl
 
 O GitHub Pages continua sendo uma interface estática de demonstração, em `docs/`. Tokens reais dependem de uma API: não são autenticados por listas públicas nem por localStorage.
 
+## Operação na Vercel (cron, integrações, backup e rollback)
+
+- **Crons** (`vercel.json`): `GET /api/cron/backups` às 06:00 UTC e `GET /api/cron/checkout-sales` às 06:15 UTC. A autenticação usa os cabeçalhos que a Vercel envia em crons (`User-Agent: vercel-cron/*` + `x-vercel-cron-schedule`) e o segredo quando `CRON_SECRET` estiver definido — veja [segurança de cron na Vercel](https://vercel.com/docs/cron-jobs/manage-cron-jobs#securing-cron-jobs). Sem cron ativo, o backup copia no primeiro acesso diário.
+- **Integração com o checkout**: o portal lê a configuração das gateways em `CHECKOUT_CONFIG_URL` (Bearer `CHECKOUT_CONFIG_TOKEN`, mesmo segredo de `PORTAL_CONFIG_TOKEN` no checkout) e sincroniza as vendas confirmadas pelo fluxo pareado com verificação idempotente nos dois lados. Se o domínio do checkout mudar (janela de migração), atualize `CHECKOUT_CONFIG_URL` no projeto e reconfirme o par de tokens.
+- **Backup**: bucket privado Vercel Storage `bravo-omega-backups` + token `BLOB_READ_WRITE_TOKEN`; cada execução grava linha `verified` com checksum em `backup_runs`. No modo local, o SQLite fica em `.bravus/portal.sqlite` (fora do Git).
+- **Rollback**: `vercel redeploy <slug>` com a cadeia de deploys registrada no inventário da migração (ex.: `bravus-hgflsj518` ← `gerb2hbdv`). O banco persiste fora da função: rollback de código não altera dados.
+- **DNS**: o serviço usa apenas `bravus-omega.vercel.app`; um domínio próprio seria um CNAME apontando para a Vercel no registro da marca.
+- **Guias técnicos**: ficam em `entregas/` (ex.: `SAIR_DO_CHATGPT_SITES.md`); `docs/` é o build do GitHub Pages e recebe apenas os arquivos gerados por `scripts/build-pages.mjs`.
+
 ## Alternativa preparada anteriormente: Render
 
 [Abrir implantação do BRAVUS no Render](https://render.com/deploy?repo=https://github.com/luizesantos777/BRAVUS)

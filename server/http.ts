@@ -75,10 +75,13 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
           const sale = parseVerifiedCheckoutSale(verified, claim.orderId);
           if (!sale) throw new PortalError(503, 'O checkout retornou uma confirmação inválida.');
           const accountId = sale.accountId ?? (await store.authenticate(request.headers.authorization?.startsWith('Bearer ') ? request.headers.authorization.slice(7) : '')).id;
+          const registeredAt = new Date();
           const result = await store.recordCheckoutSale({ ...sale, accountId }, url.searchParams.get('checkout') ?? '');
-          if (!result.duplicate && options.push && adminHash) await Promise.allSettled([
-            options.push.notifyAdminCheckoutSale(adminHash.toString('hex'), sale),
+          if (!result.duplicate && options.push) await Promise.allSettled([
+            ...(adminHash ? [options.push.notifyAdminCheckoutSale(adminHash.toString('hex'), sale)] : []),
+            options.push.notifyAttendantCheckoutSale(accountId, sale),
           ]);
+          console.log(JSON.stringify({ timestamp: registeredAt.toISOString(), event: 'checkout_sale_registered', orderId: sale.orderId, saleId: result.saleId, duplicate: result.duplicate, registeredAt: registeredAt.toISOString(), alertedAt: new Date().toISOString() }));
           json(response, 200, result);
           return;
         }

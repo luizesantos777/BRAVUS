@@ -21,6 +21,7 @@ import { PushService, loadPushKeys } from '../server/push.ts';
 import { exclusiveCheckoutId, PARTNER_GATEWAY_SEED } from '../server/partner-checkouts.ts';
 import { pdfReceiptBytes } from './pdf-fixture.ts';
 import type { CheckoutSaleVerifier, VerifiedCheckoutSale } from '../server/checkout-sales.ts';
+import { verifyCheckoutSale } from '../server/checkout-sales.ts';
 
 const tokenA = 'fixture_attendant_a_012345678901234567890';
 const tokenB = 'fixture_attendant_b_012345678901234567890';
@@ -182,6 +183,54 @@ test('checkout aprovado automaticamente notifica o admin uma vez e não repete n
   const alert = JSON.parse(deliveries[0].payload);
   assert.equal(alert.target, 'admin'); assert.equal(alert.title, 'Lucro Certo · Nova venda aprovada'); assert.match(alert.body, /^Você recebeu R\$\s490,00$/);
   assert.equal((await submit()).status, 200); assert.equal(deliveries.length, 1);
+});
+test('verificação em transição consulta as origens oficiais fixas e segue para a próxima após 404', async t => {
+  const proof = 'b'.repeat(64), orderId = randomUUID();
+  const payload: VerifiedCheckoutSale = { orderId, amountCents: 49000, provider: 'poseidon', date: businessToday(), time: '10:00', receipt: { name: 'comprovante.pdf', mime: 'application/pdf', base64: pdfReceiptBytes().toString('base64') } };
+  const seen: string[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    seen.push(new URL(url).hostname);
+    return url.includes('pagamento.bravuspix.shop') ? Response.json({ error: 'Pagamento confirmado não encontrado.' }, { status: 404 }) : Response.json(payload);
+  }) as unknown as typeof fetch;
+  t.after(() => { globalThis.fetch = original; });
+  assert.deepEqual(await verifyCheckoutSale({ orderId, proof }), payload);
+  assert.deepEqual(seen, ['pagamento.bravuspix.shop', 'biotwoconfeccoes.online']);
+});
+test('verificação em transição: todas as origens sem a prova devolve nulo e indisponibilidade total devolve erro', async t => {
+  const proof = 'c'.repeat(64), orderId = randomUUID();
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = (async () => Response.json({ error: 'nao encontrado' }, { status: 404 })) as unknown as typeof fetch;
+  assert.equal(await verifyCheckoutSale({ orderId, proof }), null);
+  globalThis.fetch = (async () => { throw new TypeError('fetch failed'); }) as unknown as typeof fetch;
+  await assert.rejects(() => verifyCheckoutSale({ orderId, proof }), /consultar o pagamento/);
+});
+test('venda de checkout notifica administrador e atendente uma vez e não repete no resgate', async t => {
+  const proof = 'e'.repeat(64), confirmed = new Map<string, VerifiedCheckoutSale>();
+  const { store, call, a, b, deliveries } = await fixture(t, { verifyCheckoutSale: async claim => claim.proof === proof ? confirmed.get(claim.orderId) ?? null : null });
+  await call('/api/admin/push/subscriptions', adminKey, { method: 'POST', body: JSON.stringify(pushFixtureSubscription('fixture-r13-admin')) });
+  await call('/api/push/subscriptions', tokenA, { method: 'POST', body: JSON.stringify(pushFixtureSubscription('fixture-r13-atendente')) });
+  const register = (accountId: string) => {
+    const saleOrderId = randomUUID();
+    confirmed.set(saleOrderId, { orderId: saleOrderId, accountId, amountCents: 49000, provider: 'poseidon', date: businessToday(), time: '14:10', receipt: { name: 'comprovante.pdf', mime: 'application/pdf', base64: pdfReceiptBytes().toString('base64') } });
+    return saleOrderId;
+  };
+  const submit = (saleOrderId: string) => call('/api/integrations/checkout-sales', '', { method: 'POST', body: JSON.stringify({ orderId: saleOrderId, proof }) });
+  const parse = (item: { payload: string }) => JSON.parse(item.payload);
+  const adminCount = () => deliveries.filter(item => parse(item).target === 'admin').length;
+  const attendantCount = () => deliveries.filter(item => parse(item).target !== 'admin' && /Venda de R\$\s490,00/.test(String(parse(item).body))).length;
+  const first = register(a.id);
+  assert.equal((await submit(first)).status, 200);
+  assert.equal(deliveries.length, 2); assert.equal(adminCount(), 1); assert.equal(attendantCount(), 1);
+  assert.equal((await submit(first)).status, 200);
+  assert.equal(deliveries.length, 2); assert.equal(adminCount(), 1); assert.equal(attendantCount(), 1);
+  assert.equal((await submit(register(b.id))).status, 200);
+  assert.equal(adminCount(), 2); assert.equal(attendantCount(), 1);
+  await store.sql.prepare('UPDATE attendants SET active = 0 WHERE id = ?').run(b.id);
+  assert.equal((await submit(register(b.id))).status, 200);
+  assert.equal(adminCount(), 3); assert.equal(attendantCount(), 1);
 });
 test('token inválido não abre dados; dados e comprovantes são isolados por atendente', async t => {
   const { call, submit, store } = await fixture(t);

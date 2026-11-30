@@ -1,8 +1,12 @@
-import { CHECKOUT_ORIGIN } from '../src/checkout-link.ts';
+import { CHECKOUT_ORIGIN, CHECKOUT_TRANSITION_ORIGINS } from '../src/checkout-link.ts';
 import { businessToday, MAX_CONFIRMED_CHECKOUT_CENTS, validDate } from '../src/domain.ts';
 import type { ReceiptInput } from '../src/domain.ts';
 
-const CHECKOUT_VERIFIER = `${CHECKOUT_ORIGIN}/api/integrations/checkout-sales/verify`;
+const CHECKOUT_VERIFIER_PATH = '/api/integrations/checkout-sales/verify';
+// Transição Sites → Vercel: 4 s por origem oficial; o prazo total da entrega no
+// checkout (45 s) cobre a sincronização de configuração do Omega (~5 s) + as três
+// consultas em sequência + a gravação no portal + os alertas.
+const ORIGIN_TIMEOUT_MS = 4_000;
 const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export type CheckoutSaleProof = { orderId: string; proof: string };
@@ -36,17 +40,31 @@ export function parseVerifiedCheckoutSale(value: unknown, expectedOrderId: strin
   return { orderId, accountId, amountCents, provider, date, time, receipt: { name, mime, base64 } };
 }
 
+/**
+ * Transição Sites → Vercel: consulta as origens oficiais fixas em sequência.
+ * "Não encontrado" (4xx) em uma origem permite seguir para a próxima, pois o
+ * pedido pode ter sido criado no outro ambiente; falha de rede/5xx também segue
+ * e só vira erro se nenhuma origem responder. O payload 200 continua sendo
+ * validado integralmente pelo chamador (prova, pedido, conta, valor, comprovante).
+ */
 export async function verifyCheckoutSale(claim: CheckoutSaleProof): Promise<unknown> {
-  const response = await fetch(CHECKOUT_VERIFIER, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(claim),
-    redirect: 'error',
-    signal: AbortSignal.timeout(7000),
-  });
-  if (response.status === 400 || response.status === 401 || response.status === 403 || response.status === 404) return null;
-  if (!response.ok) throw new Error('Não foi possível consultar o pagamento no checkout.');
-  return response.json();
+  let definitiveMiss = false;
+  for (const origin of CHECKOUT_TRANSITION_ORIGINS) {
+    try {
+      const response = await fetch(`${origin}${CHECKOUT_VERIFIER_PATH}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(claim),
+        redirect: 'error',
+        signal: AbortSignal.timeout(ORIGIN_TIMEOUT_MS),
+      });
+      if (response.status >= 400 && response.status < 500) { definitiveMiss = true; await response.body?.cancel(); continue; }
+      if (!response.ok) continue;
+      return response.json();
+    } catch { /* origem indisponível nesta transição — tenta a próxima */ }
+  }
+  if (definitiveMiss) return null;
+  throw new Error('Não foi possível consultar o pagamento no checkout.');
 }
 
 export async function wakeCheckoutSales(): Promise<void> {

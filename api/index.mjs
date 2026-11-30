@@ -1551,11 +1551,15 @@ async function readAudit(store, parameters) {
 
 // src/checkout-link.ts
 var CHECKOUT_ORIGIN = "https://pagamento.bravuspix.shop";
+var BIOTWO_CHECKOUT_ORIGIN = "https://biotwoconfeccoes.online";
+var RAIZBRUTA_CHECKOUT_ORIGIN = "https://raizbruta.shop";
+var CHECKOUT_TRANSITION_ORIGINS = [CHECKOUT_ORIGIN, BIOTWO_CHECKOUT_ORIGIN, RAIZBRUTA_CHECKOUT_ORIGIN];
 var GENERAL_CHECKOUT_URL = `${CHECKOUT_ORIGIN}/checkout`;
 var isCheckoutAttendantId = (id) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
 
 // server/checkout-sales.ts
-var CHECKOUT_VERIFIER = `${CHECKOUT_ORIGIN}/api/integrations/checkout-sales/verify`;
+var CHECKOUT_VERIFIER_PATH = "/api/integrations/checkout-sales/verify";
+var ORIGIN_TIMEOUT_MS = 4e3;
 var uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 function parseCheckoutSaleProof(value) {
   if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 2) return null;
@@ -1575,16 +1579,28 @@ function parseVerifiedCheckoutSale(value, expectedOrderId) {
   return { orderId, accountId, amountCents, provider, date, time, receipt: { name, mime, base64 } };
 }
 async function verifyCheckoutSale(claim) {
-  const response = await fetch(CHECKOUT_VERIFIER, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(claim),
-    redirect: "error",
-    signal: AbortSignal.timeout(7e3)
-  });
-  if (response.status === 400 || response.status === 401 || response.status === 403 || response.status === 404) return null;
-  if (!response.ok) throw new Error("N\xE3o foi poss\xEDvel consultar o pagamento no checkout.");
-  return response.json();
+  let definitiveMiss = false;
+  for (const origin of CHECKOUT_TRANSITION_ORIGINS) {
+    try {
+      const response = await fetch(`${origin}${CHECKOUT_VERIFIER_PATH}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(claim),
+        redirect: "error",
+        signal: AbortSignal.timeout(ORIGIN_TIMEOUT_MS)
+      });
+      if (response.status >= 400 && response.status < 500) {
+        definitiveMiss = true;
+        await response.body?.cancel();
+        continue;
+      }
+      if (!response.ok) continue;
+      return response.json();
+    } catch {
+    }
+  }
+  if (definitiveMiss) return null;
+  throw new Error("N\xE3o foi poss\xEDvel consultar o pagamento no checkout.");
 }
 async function wakeCheckoutSales() {
   const response = await fetch(`${CHECKOUT_ORIGIN}/checkout`, { redirect: "error", signal: AbortSignal.timeout(7e3) });
@@ -1678,10 +1694,13 @@ function createPortalHandler(store, options = {}) {
           const sale = parseVerifiedCheckoutSale(verified, claim.orderId);
           if (!sale) throw new PortalError(503, "O checkout retornou uma confirma\xE7\xE3o inv\xE1lida.");
           const accountId = sale.accountId ?? (await store.authenticate(request.headers.authorization?.startsWith("Bearer ") ? request.headers.authorization.slice(7) : "")).id;
+          const registeredAt = /* @__PURE__ */ new Date();
           const result = await store.recordCheckoutSale({ ...sale, accountId }, url.searchParams.get("checkout") ?? "");
-          if (!result.duplicate && options.push && adminHash) await Promise.allSettled([
-            options.push.notifyAdminCheckoutSale(adminHash.toString("hex"), sale)
+          if (!result.duplicate && options.push) await Promise.allSettled([
+            ...adminHash ? [options.push.notifyAdminCheckoutSale(adminHash.toString("hex"), sale)] : [],
+            options.push.notifyAttendantCheckoutSale(accountId, sale)
           ]);
+          console.log(JSON.stringify({ timestamp: registeredAt.toISOString(), event: "checkout_sale_registered", orderId: sale.orderId, saleId: result.saleId, duplicate: result.duplicate, registeredAt: registeredAt.toISOString(), alertedAt: (/* @__PURE__ */ new Date()).toISOString() }));
           json(response, 200, result);
           return;
         }
@@ -2020,13 +2039,23 @@ var PushService = class {
     if (!Number.isSafeInteger(sale.amountCents) || sale.amountCents <= 0) return;
     await this.notifyAdminAmount(scope, sale.amountCents);
   }
+  /** Alerta para a conta vinculada ao pagamento (atendente ou parceiro ativo). */
+  async notifyAttendantCheckoutSale(accountId, sale) {
+    if (!Number.isSafeInteger(sale.amountCents) || sale.amountCents <= 0) return;
+    const active = await this.store.sql.prepare("SELECT id FROM attendants WHERE id = ? AND active = 1").get(String(accountId));
+    if (!active) return;
+    const profile = await this.store.profile({ id: String(accountId) }).catch(() => null);
+    const startedAt = Date.now();
+    const sent = await this.sendTo({ role: "attendant", id: String(accountId) }, { title: "Lucro Certo Pay \xB7 Nova venda aprovada", body: renderSaleAlert(profile?.saleAlertTemplate ?? DEFAULT_SALE_ALERT, sale.amountCents, 1, profile?.name ?? ""), tag: `bravus-venda-${randomUUID3()}` });
+    console.log(JSON.stringify({ timestamp: (/* @__PURE__ */ new Date()).toISOString(), event: "checkout_sale_push", target: "attendant", accountId: String(accountId).substring(0, 8), tried: sent.tried, ok: sent.ok, ms: Date.now() - startedAt }));
+  }
   async notifyAdminAmount(scope, amount) {
     await this.sendTo({ role: "admin", id: scope }, { title: "Lucro Certo Pay \xB7 Nova venda aprovada", body: `Voc\xEA recebeu ${money(amount)}`, target: "admin", tag: `bravus-admin-venda-${randomUUID3()}` });
   }
   async sendTo(target, message) {
     const { table, column } = subscriptionTable(target), payload = JSON.stringify(message);
     const rows2 = await this.store.sql.prepare(`SELECT endpoint_hash, subscription FROM ${table} WHERE ${column} = ?`).all(target.id);
-    await Promise.allSettled(rows2.map(async (row) => {
+    const results = await Promise.allSettled(rows2.map(async (row) => {
       try {
         const delivery = this.sender(JSON.parse(String(row.subscription)), payload, { vapidDetails: { ...this.keys, subject: process.env.BRAVUS_PUSH_SUBJECT ?? "https://github.com/luizesantos777/BRAVUS" }, TTL: 600, timeout: 5e3, ...process.env.HTTPS_PROXY ? { proxy: process.env.HTTPS_PROXY } : {} });
         delivery.catch(() => void 0);
@@ -2034,10 +2063,13 @@ var PushService = class {
           const timer = setTimeout(() => reject(new Error("Entrega de notifica\xE7\xE3o expirada.")), PUSH_DELIVERY_TIMEOUT_MS);
           timer.unref();
         })]);
+        return true;
       } catch (error) {
         if ([404, 410].includes(error.statusCode ?? 0)) await this.store.sql.prepare(`DELETE FROM ${table} WHERE endpoint_hash = ? AND ${column} = ?`).run(String(row.endpoint_hash), target.id);
+        return false;
       }
     }));
+    return { tried: rows2.length, ok: results.filter((result) => result.status === "fulfilled" && result.value).length };
   }
 };
 

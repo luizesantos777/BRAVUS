@@ -3,7 +3,7 @@ import type { PushSubscription, VapidKeys } from 'web-push';
 import { createHash, createECDH, ECDH, randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { amountToCents, money, renderSaleAlert } from '../src/domain.ts';
+import { DEFAULT_SALE_ALERT, amountToCents, money, renderSaleAlert } from '../src/domain.ts';
 import type { SaleBatch } from '../src/domain.ts';
 import { PortalError, PortalStore } from './store.ts';
 import type { Authenticated } from './store.ts';
@@ -112,22 +112,35 @@ export class PushService {
     if (!Number.isSafeInteger(sale.amountCents) || sale.amountCents <= 0) return;
     await this.notifyAdminAmount(scope, sale.amountCents);
   }
+  /** Alerta para a conta vinculada ao pagamento (atendente ou parceiro ativo). */
+  async notifyAttendantCheckoutSale(accountId: string, sale: { amountCents: number }) {
+    if (!Number.isSafeInteger(sale.amountCents) || sale.amountCents <= 0) return;
+    const active = (await this.store.sql.prepare('SELECT id FROM attendants WHERE id = ? AND active = 1').get(String(accountId)));
+    if (!active) return;
+    const profile = await this.store.profile({ id: String(accountId) }).catch(() => null);
+    const startedAt = Date.now();
+    const sent = await this.sendTo({ role: 'attendant', id: String(accountId) }, { title: 'Lucro Certo Pay · Nova venda aprovada', body: renderSaleAlert(profile?.saleAlertTemplate ?? DEFAULT_SALE_ALERT, sale.amountCents, 1, profile?.name ?? ''), tag: `bravus-venda-${randomUUID()}` });
+    console.log(JSON.stringify({ timestamp: new Date().toISOString(), event: 'checkout_sale_push', target: 'attendant', accountId: String(accountId).substring(0, 8), tried: sent.tried, ok: sent.ok, ms: Date.now() - startedAt }));
+  }
   private async notifyAdminAmount(scope: string, amount: number) {
     await this.sendTo({ role: 'admin', id: scope }, { title: 'Lucro Certo Pay · Nova venda aprovada', body: `Você recebeu ${money(amount)}`, target: 'admin', tag: `bravus-admin-venda-${randomUUID()}` });
   }
-  private async sendTo(target: PushTarget, message: { title: string; body: string; target?: 'admin'; tag?: string }) {
+  private async sendTo(target: PushTarget, message: { title: string; body: string; target?: 'admin'; tag?: string }): Promise<{ tried: number; ok: number }> {
     const { table, column } = subscriptionTable(target), payload = JSON.stringify(message);
     const rows = await this.store.sql.prepare(`SELECT endpoint_hash, subscription FROM ${table} WHERE ${column} = ?`).all(target.id);
-    await Promise.allSettled(rows.map(async row => {
+    const results = await Promise.allSettled(rows.map(async row => {
       try {
         // O web-push já limita o socket a 5s; este teto extra protege contra redes que não respondem em nenhum prazo.
         const delivery = this.sender(JSON.parse(String(row.subscription)), payload, { vapidDetails: { ...this.keys, subject: process.env.BRAVUS_PUSH_SUBJECT ?? 'https://github.com/luizesantos777/BRAVUS' }, TTL: 600, timeout: 5000, ...(process.env.HTTPS_PROXY ? { proxy: process.env.HTTPS_PROXY } : {}) });
         delivery.catch(() => undefined);
         await Promise.race([delivery, new Promise<never>((_, reject) => { const timer = setTimeout(() => reject(new Error('Entrega de notificação expirada.')), PUSH_DELIVERY_TIMEOUT_MS); timer.unref(); })]);
+        return true;
       } catch (error) {
         if ([404, 410].includes((error as { statusCode?: number }).statusCode ?? 0)) await this.store.sql.prepare(`DELETE FROM ${table} WHERE endpoint_hash = ? AND ${column} = ?`).run(String(row.endpoint_hash), target.id);
         // A push delivery failure never changes an already committed sale or exposes subscription credentials.
+        return false;
       }
     }));
+    return { tried: rows.length, ok: results.filter(result => result.status === 'fulfilled' && (result as { value: boolean }).value).length };
   }
 }

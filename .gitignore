@@ -13,3 +13,7 @@ playwright-report/
 *.sqlite-shm
 .vercel
 .env*
+
+# Artefatos locais de trabalho (rodadas)
+work/
+work-e2e-local.log

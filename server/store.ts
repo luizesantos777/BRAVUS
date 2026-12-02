@@ -520,9 +520,14 @@ export class PortalStore {
         gatewayProvider: isGatewayProviderId(current.gatewayProvider) ? current.gatewayProvider : null,
       };
       const after = { checkoutDomain, gatewayProvider };
-      await store.sql.prepare('UPDATE attendants SET checkout_domain = ?, gateway_provider = ? WHERE id = ?').run(checkoutDomain, gatewayProvider, id);
+      const update = await store.sql.prepare('UPDATE attendants SET checkout_domain = ?, gateway_provider = ? WHERE id = ?').run(checkoutDomain, gatewayProvider, id);
+      if (update.changes !== 1) throw new PortalError(409, 'Não foi possível atualizar o checkout e a gateway desta conta.');
+      const saved = await store.sql.prepare('SELECT checkout_domain AS checkoutDomain, gateway_provider AS gatewayProvider FROM attendants WHERE id = ?').get(id);
+      if (saved?.checkoutDomain !== checkoutDomain || saved.gatewayProvider !== gatewayProvider) {
+        throw new PortalError(500, 'A gateway selecionada não foi persistida. Tente novamente.');
+      }
       await store.audit(actor, 'attendant.routing_updated', id, String(current.name), before, after);
-      return { saved: true };
+      return { saved: true, checkoutDomain, gatewayProvider };
     });
   }
   async adminSetCheckout(id: string, input: unknown, actor = systemActor) {

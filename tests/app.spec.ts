@@ -200,7 +200,7 @@ test('venda de outro aparelho aparece na fila administrativa aberta sem atualiza
     await expect(attendant.locator('.pending-sales-notice')).toContainText('1 pendência(s) histórica(s)');
     await page.bringToFront(); await page.clock.runFor(10_100);
     const received = page.locator('.review-sale').filter({ hasText: name });
-    await expect(received).toHaveCount(1); await expect(received).toContainText('100,00'); await expect(received).toContainText('Pendência histórica');
+    await expect(received).toHaveCount(1); await expect(received).toContainText('100,00'); await expect(received).toContainText(/pendência histórica/i);
     await received.getByRole('button', { name: 'Ver comprovante' }).click(); await expect(page.getByRole('img', { name: 'Comprovante da venda' })).toBeVisible();
   } finally { await personal.close(); }
 });

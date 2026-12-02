@@ -384,7 +384,7 @@ function validateProfile(value) {
   }
   return { name, email, phone, pixType, pixKey, pixOwner, ...extra };
 }
-var demoCheckouts = [{ id: "main", name: "Checkout principal", ...CHECKOUT_PIX_TARIFF }, { id: "pix", name: "PIX manual", ...MANUAL_PIX_TARIFF }, { id: "buckpay", name: "Checkout Buckpay", ...BUCKPAY_TARIFF }];
+var demoCheckouts = [{ id: "main", name: "Checkout principal", ...CHECKOUT_PIX_TARIFF }, { id: "pix", name: "PIX manual", ...MANUAL_PIX_TARIFF, minAmountCents: 600 }, { id: "buckpay", name: "Checkout Buckpay", ...BUCKPAY_TARIFF }];
 
 // src/partner-business.ts
 var PARTNER_PROVIDER_FEE_BPS = 300;
@@ -1067,9 +1067,14 @@ var PortalStore = class _PortalStore {
         gatewayProvider: isGatewayProviderId(current.gatewayProvider) ? current.gatewayProvider : null
       };
       const after = { checkoutDomain, gatewayProvider };
-      await store.sql.prepare("UPDATE attendants SET checkout_domain = ?, gateway_provider = ? WHERE id = ?").run(checkoutDomain, gatewayProvider, id);
+      const update = await store.sql.prepare("UPDATE attendants SET checkout_domain = ?, gateway_provider = ? WHERE id = ?").run(checkoutDomain, gatewayProvider, id);
+      if (update.changes !== 1) throw new PortalError(409, "N\xE3o foi poss\xEDvel atualizar o checkout e a gateway desta conta.");
+      const saved = await store.sql.prepare("SELECT checkout_domain AS checkoutDomain, gateway_provider AS gatewayProvider FROM attendants WHERE id = ?").get(id);
+      if (saved?.checkoutDomain !== checkoutDomain || saved.gatewayProvider !== gatewayProvider) {
+        throw new PortalError(500, "A gateway selecionada n\xE3o foi persistida. Tente novamente.");
+      }
       await store.audit(actor, "attendant.routing_updated", id, String(current.name), before, after);
-      return { saved: true };
+      return { saved: true, checkoutDomain, gatewayProvider };
     });
   }
   async adminSetCheckout(id, input, actor = systemActor) {
@@ -1579,7 +1584,7 @@ function parseVerifiedCheckoutSale(value, expectedOrderId) {
   return { orderId, accountId, amountCents, provider, date, time, receipt: { name, mime, base64 } };
 }
 async function verifyCheckoutSale(claim) {
-  let definitiveMiss = false;
+  let definitiveMisses = 0;
   for (const origin of CHECKOUT_TRANSITION_ORIGINS) {
     try {
       const response = await fetch(`${origin}${CHECKOUT_VERIFIER_PATH}`, {
@@ -1589,17 +1594,20 @@ async function verifyCheckoutSale(claim) {
         redirect: "error",
         signal: AbortSignal.timeout(ORIGIN_TIMEOUT_MS)
       });
-      if (response.status >= 400 && response.status < 500) {
-        definitiveMiss = true;
+      if (response.status === 404) {
+        definitiveMisses++;
         await response.body?.cancel();
         continue;
       }
-      if (!response.ok) continue;
+      if (!response.ok) {
+        await response.body?.cancel();
+        continue;
+      }
       return response.json();
     } catch {
     }
   }
-  if (definitiveMiss) return null;
+  if (definitiveMisses === CHECKOUT_TRANSITION_ORIGINS.length) return null;
   throw new Error("N\xE3o foi poss\xEDvel consultar o pagamento no checkout.");
 }
 async function wakeCheckoutSales() {

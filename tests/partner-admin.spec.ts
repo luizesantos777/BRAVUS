@@ -64,3 +64,16 @@ test('admin vê lucro após ADS próprios, exporta o valor e mantém lucro após
   const ownPortal = await (await page.request.get('/api/portal?period=all', { headers: personal })).json();expect(ownPortal.finance.availableCents).toBe(9072);expect(ownPortal.marketing.profitCents).toBe(-35928);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);await page.screenshot({ path: info.outputPath('lucro-parceiro-admin.png'), fullPage: true });
 });
+
+test('admin não confirma alteração de gateway sem a API devolver o valor persistido', async ({ page }, info) => {
+  const { name, id } = await fixture(page, info, 'gateway');
+  await page.getByRole('button', { name: 'Atendentes', exact: true }).click();
+  const accountRow = page.locator('.admin-attendants tbody tr').filter({ has: page.getByText(name, { exact: true }) });
+  await accountRow.getByRole('button', { name: 'Checkout e gateway', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: `Checkout e gateway · ${name}`, exact: true });
+  await dialog.getByRole('combobox', { name: 'Gateway de pagamento', exact: true }).selectOption('beehive');
+  await page.route(`/api/admin/attendants/${id}/routing`, route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ saved: true }) }));
+  await dialog.getByRole('button', { name: 'Salvar checkout e gateway', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('A API não confirmou a gateway selecionada.');
+  await expect(dialog).toBeVisible();
+});

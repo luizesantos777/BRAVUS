@@ -73,7 +73,7 @@ export class AdminClient {
   rotateToken(id: string) { return this.request<Invitation>(`/attendants/${id}/token`, 'POST'); }
   setActive(id: string, active: boolean) { return this.request(`/attendants/${id}`, 'PATCH', { active }); }
   setRate(id: string, rate: { commission?: string; fee?: string; fixedFee?: string }) { return this.request(`/attendants/${id}/rate`, 'PATCH', rate); }
-  setRouting(id: string, checkoutDomain: CheckoutDomain, gatewayProvider: GatewayProviderId | '') { return this.request(`/attendants/${id}/routing`, 'PATCH', { checkoutDomain, gatewayProvider }); }
+  setRouting(id: string, checkoutDomain: CheckoutDomain, gatewayProvider: GatewayProviderId | '') { return this.request<{ saved: true; checkoutDomain: CheckoutDomain; gatewayProvider: GatewayProviderId | null }>(`/attendants/${id}/routing`, 'PATCH', { checkoutDomain, gatewayProvider }); }
   deleteAccount(id: string) { return this.request(`/attendants/${id}`, 'DELETE'); }
   costs(id: string, date: string) { return this.request<DailyCost>(`/attendants/${id}/costs?date=${encodeURIComponent(date)}`); }
   setCosts(id: string, date: string, ads: string, withdrawalFee: string) { return this.request(`/attendants/${id}/costs`, 'POST', { date, ads, withdrawalFee }); }

@@ -5,10 +5,20 @@ import { PortalStore } from '../server/store.ts';
 import { createPortalServer } from '../server/http.ts';
 import { loadDatabasePushKeys, PushService } from '../server/push.ts';
 import { BackupService, privateFolder } from '../server/backups.ts';
+import type { GatewayConfigSnapshot } from '../server/gateway-sync.ts';
 import { exclusiveCheckoutId } from '../server/partner-checkouts.ts';
 
 const directory = mkdtempSync(join(tmpdir(), 'bravus-browser-'));
 const store = await PortalStore.open(join(directory, 'portal.sqlite'));
+const gatewayConfig: GatewayConfigSnapshot = {
+  schema: 1,
+  generatedAt: Date.now(),
+  revision: 'browser-fixture',
+  active: { provider: 'poseidon', suspended: false, configured: true, excluded: false, cost: null, amountLimits: { pix: { minCents: 600, maxCents: 300000 }, credit_card: null } },
+  providers: [],
+  fallback: { enabled: false, autoSwitch: true, order: [], ticketRouting: { enabled: false, rules: [] } },
+};
+await store.setGatewayConfig(gatewayConfig);
 for (const platform of ['desktop', 'mobile']) {
   const dated = await store.createPartner(`Parceiro tarifa por data ${platform}`, `fixture_${platform}_dated_tariff_01234567890123456789`);
   await store.sql.prepare('UPDATE attendants SET partner_fee_rules=? WHERE id=?').run(JSON.stringify([{ effectiveFrom: '2026-11-13', feeBps: 1400, fixedFeeCents: 200 }]), dated.id);

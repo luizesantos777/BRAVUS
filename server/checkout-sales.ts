@@ -42,13 +42,13 @@ export function parseVerifiedCheckoutSale(value: unknown, expectedOrderId: strin
 
 /**
  * Transição Sites → Vercel: consulta as origens oficiais fixas em sequência.
- * "Não encontrado" (4xx) em uma origem permite seguir para a próxima, pois o
- * pedido pode ter sido criado no outro ambiente; falha de rede/5xx também segue
- * e só vira erro se nenhuma origem responder. O payload 200 continua sendo
- * validado integralmente pelo chamador (prova, pedido, conta, valor, comprovante).
+ * "Não encontrado" (404) em uma origem permite seguir para a próxima, pois o
+ * pedido pode ter sido criado no outro ambiente. Só retorna ausência quando
+ * todas as origens respondem 404; qualquer falha temporária mantém a operação
+ * repetível. O payload 200 é validado integralmente pelo chamador.
  */
 export async function verifyCheckoutSale(claim: CheckoutSaleProof): Promise<unknown> {
-  let definitiveMiss = false;
+  let definitiveMisses = 0;
   for (const origin of CHECKOUT_TRANSITION_ORIGINS) {
     try {
       const response = await fetch(`${origin}${CHECKOUT_VERIFIER_PATH}`, {
@@ -58,12 +58,12 @@ export async function verifyCheckoutSale(claim: CheckoutSaleProof): Promise<unkn
         redirect: 'error',
         signal: AbortSignal.timeout(ORIGIN_TIMEOUT_MS),
       });
-      if (response.status >= 400 && response.status < 500) { definitiveMiss = true; await response.body?.cancel(); continue; }
-      if (!response.ok) continue;
+      if (response.status === 404) { definitiveMisses++; await response.body?.cancel(); continue; }
+      if (!response.ok) { await response.body?.cancel(); continue; }
       return response.json();
     } catch { /* origem indisponível nesta transição — tenta a próxima */ }
   }
-  if (definitiveMiss) return null;
+  if (definitiveMisses === CHECKOUT_TRANSITION_ORIGINS.length) return null;
   throw new Error('Não foi possível consultar o pagamento no checkout.');
 }
 

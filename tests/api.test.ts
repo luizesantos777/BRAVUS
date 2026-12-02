@@ -77,13 +77,17 @@ assert.equal(attendantCheckoutUrl(anotherPartner.id, 'partner'), `https://raizbr
   assert.equal((await call(`/api/admin/attendants/${a.id}/routing`, adminKey, { method: 'PATCH', body: JSON.stringify({ checkoutDomain: 'invalid', gatewayProvider: 'unknown' }) })).status, 400);
   assert.equal((await call(`/api/admin/attendants/${a.id}/routing`, adminKey, { method: 'PATCH', body: JSON.stringify({ checkoutDomain: 'biotwo', gatewayProvider: 'poseidon' }) })).status, 200);
   assert.deepEqual(await (await lookup(a.id)).json(), { name: 'Ana Teste', kind: 'attendant', checkoutDomain: 'biotwo', gatewayProvider: 'poseidon' });
+  const beehive = await call(`/api/admin/attendants/${a.id}/routing`, adminKey, { method: 'PATCH', body: JSON.stringify({ checkoutDomain: 'biotwo', gatewayProvider: 'beehive' }) });
+  assert.equal(beehive.status, 200);
+  assert.deepEqual(await beehive.json(), { saved: true, checkoutDomain: 'biotwo', gatewayProvider: 'beehive' });
+  assert.deepEqual(await (await lookup(a.id)).json(), { name: 'Ana Teste', kind: 'attendant', checkoutDomain: 'biotwo', gatewayProvider: 'beehive' });
   assert.equal(attendantCheckoutUrl(a.id, 'attendant', 'biotwo'), `https://biotwoconfeccoes.online/a/${a.id}`);
   const dashboard = await (await call('/api/admin/dashboard', adminKey)).json();
   assert.equal(dashboard.attendants.find((item: { id: string }) => item.id === a.id).checkoutDomain, 'biotwo');
-  assert.equal(dashboard.attendants.find((item: { id: string }) => item.id === a.id).gatewayProvider, 'poseidon');
-  assert.equal(Number((await store.sql.prepare("SELECT COUNT(*) AS count FROM audit_events WHERE action = 'attendant.routing_updated' AND target_id = ?").get(a.id))!.count), 1);
+  assert.equal(dashboard.attendants.find((item: { id: string }) => item.id === a.id).gatewayProvider, 'beehive');
+  assert.equal(Number((await store.sql.prepare("SELECT COUNT(*) AS count FROM audit_events WHERE action = 'attendant.routing_updated' AND target_id = ?").get(a.id))!.count), 2);
   await store.rotateToken(a.id);
-  assert.deepEqual(await (await lookup(a.id)).json(), { name: 'Ana Teste', kind: 'attendant', checkoutDomain: 'biotwo', gatewayProvider: 'poseidon' });
+  assert.deepEqual(await (await lookup(a.id)).json(), { name: 'Ana Teste', kind: 'attendant', checkoutDomain: 'biotwo', gatewayProvider: 'beehive' });
   await store.setAttendantActive(a.id, { active: false });
   await store.setAttendantActive(partner.id, { active: false });
   for (const id of [a.id, partner.id, '11111111-2222-4333-8444-555555555555', 'invalid-id', tokenA, '']) {
@@ -198,12 +202,24 @@ test('verificação em transição consulta as origens oficiais fixas e segue pa
   assert.deepEqual(await verifyCheckoutSale({ orderId, proof }), payload);
   assert.deepEqual(seen, ['pagamento.bravuspix.shop', 'biotwoconfeccoes.online']);
 });
-test('verificação em transição: todas as origens sem a prova devolve nulo e indisponibilidade total devolve erro', async t => {
+test('verificação em transição só devolve ausência após 404 em todas as origens', async t => {
   const proof = 'c'.repeat(64), orderId = randomUUID();
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
   globalThis.fetch = (async () => Response.json({ error: 'nao encontrado' }, { status: 404 })) as unknown as typeof fetch;
   assert.equal(await verifyCheckoutSale({ orderId, proof }), null);
+  let attempt = 0;
+  globalThis.fetch = (async () => {
+    attempt++;
+    return attempt === 2 ? Response.json({ error: 'temporariamente indisponível' }, { status: 503 }) : Response.json({ error: 'nao encontrado' }, { status: 404 });
+  }) as unknown as typeof fetch;
+  await assert.rejects(() => verifyCheckoutSale({ orderId, proof }), /consultar o pagamento/);
+  attempt = 0;
+  globalThis.fetch = (async () => {
+    attempt++;
+    return attempt === 2 ? Response.json({ error: 'limite excedido' }, { status: 429 }) : Response.json({ error: 'nao encontrado' }, { status: 404 });
+  }) as unknown as typeof fetch;
+  await assert.rejects(() => verifyCheckoutSale({ orderId, proof }), /consultar o pagamento/);
   globalThis.fetch = (async () => { throw new TypeError('fetch failed'); }) as unknown as typeof fetch;
   await assert.rejects(() => verifyCheckoutSale({ orderId, proof }), /consultar o pagamento/);
 });

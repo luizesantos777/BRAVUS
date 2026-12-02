@@ -273,7 +273,7 @@ export function validateProfile(value: unknown): Pick<Profile, 'name' | 'email' 
 export function demoInitial(): DemoData {
   return { version: 1, settlementVersion: 1, profile: { id: 'demo', name: 'Atendente de demonstração', email: '', phone: '', pixType: '', pixKey: '', pixOwner: '', commissionBps: DEFAULT_COMMISSION_BPS, photoUrl: '', saleAlertTemplate: DEFAULT_SALE_ALERT }, sales: [], payouts: [], costs: [], receipts: {} };
 }
-export const demoCheckouts: Checkout[] = [{ id: 'main', name: 'Checkout principal', ...CHECKOUT_PIX_TARIFF }, { id: 'pix', name: 'PIX manual', ...MANUAL_PIX_TARIFF }, { id: 'buckpay', name: 'Checkout Buckpay', ...BUCKPAY_TARIFF }];
+export const demoCheckouts: Checkout[] = [{ id: 'main', name: 'Checkout principal', ...CHECKOUT_PIX_TARIFF }, { id: 'pix', name: 'PIX manual', ...MANUAL_PIX_TARIFF, minAmountCents: 600 }, { id: 'buckpay', name: 'Checkout Buckpay', ...BUCKPAY_TARIFF }];
 export function demoPortal(data: DemoData, period: Period): Portal {
   const today = businessToday();
   return { profile: data.profile, checkouts: demoCheckouts, sales: data.sales.filter(sale => inPeriod(sale.date, period, today)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)), payouts: data.payouts, finance: calculateFinance(data.sales, data.costs, data.payouts, period, today, data.profile.accountKind), today };

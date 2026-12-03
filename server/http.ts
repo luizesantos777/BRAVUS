@@ -12,6 +12,7 @@ import type { RankingPeriod } from '../src/ranking-domain.ts';
 import type { SaleBatch } from '../src/domain.ts';
 import type { PushService } from './push.ts';
 import type { BackupService } from './backups.ts';
+import type { GatewayWithdrawals } from './gateway-withdrawals.ts';
 import { readAudit, readFinancialReport } from './admin-controls.ts';
 import { financialCsv } from '../src/admin-domain.ts';
 import { receiptExtension } from '../src/receipt-types.ts';
@@ -41,7 +42,7 @@ function readJson(request: IncomingMessage, limit = BODY_LIMIT): Promise<unknown
     request.on('error', () => reject(new PortalError(400, 'Não foi possível receber os dados.')));
   });
 }
-export interface PortalHttpOptions { staticDir?: string; allowedOrigins?: string[]; adminKey?: string; push?: PushService; bodyLimit?: number; backups?: BackupService; cronSecret?: string; refreshGatewayConfig?: () => Promise<void>; verifyCheckoutSale?: CheckoutSaleVerifier; manualSalesEnabled?: boolean }
+export interface PortalHttpOptions { staticDir?: string; allowedOrigins?: string[]; adminKey?: string; push?: PushService; bodyLimit?: number; backups?: BackupService; cronSecret?: string; refreshGatewayConfig?: () => Promise<void>; verifyCheckoutSale?: CheckoutSaleVerifier; manualSalesEnabled?: boolean; gatewayWithdrawals?: GatewayWithdrawals }
 export function createPortalHandler(store: PortalStore, options: PortalHttpOptions = {}) {
   const failedAuth = new Map<string, { count: number; started: number }>();
   const adminHash = options.adminKey ? createHash('sha256').update(options.adminKey).digest() : null;
@@ -125,6 +126,19 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
             throw new PortalError(401, 'Chave administrativa inválida.');
           }
           const actor = { id: adminHash.toString('hex'), name: 'Administrador' };
+          const withdrawalPath = '/api/admin/gateway-withdrawals';
+          if (url.pathname === withdrawalPath || url.pathname.startsWith(withdrawalPath + '/')) {
+            const withdrawals = options.gatewayWithdrawals;
+            if (!withdrawals) throw new PortalError(503, 'Saques ainda não configurados.');
+            const route = url.pathname.slice(withdrawalPath.length).match(/^\/([a-f0-9-]{36})\/(confirm|refresh)$/);
+            if (url.pathname === withdrawalPath && request.method === 'GET') json(response, 200, await withdrawals.view());
+            else if (url.pathname === withdrawalPath && request.method === 'POST') json(response, 201, await withdrawals.quote(await readJson(request, 2048)));
+            else if (route && request.method === 'POST') {
+              if (route[2] === 'confirm') json(response, 200, await withdrawals.confirm(route[1]));
+              else json(response, 200, await withdrawals.refresh(route[1], await readJson(request, 2048)));
+            } else throw new PortalError(405, 'Método não permitido.');
+            return;
+          }
           if (url.pathname === '/api/admin/audit' && request.method === 'GET') { json(response, 200, await readAudit(store, url.searchParams)); return; }
           if (/^\/api\/admin\/reports\/financial(?:\.csv)?$/.test(url.pathname) && request.method === 'GET') {
             const report = await readFinancialReport(store, url.searchParams.get('start') ?? '', url.searchParams.get('end') ?? '', url.searchParams.get('attendantId') ?? '');

@@ -101,6 +101,14 @@ export class PortalStore {
       CREATE INDEX IF NOT EXISTS receipts_content_match ON receipts(length(bytes), substr(bytes, 1, 64), substr(bytes, -64));
       CREATE TABLE IF NOT EXISTS costs (attendant_id TEXT NOT NULL REFERENCES attendants(id), date TEXT NOT NULL, ads_cents INTEGER NOT NULL CHECK(ads_cents >= 0), withdrawal_fee_cents INTEGER NOT NULL CHECK(withdrawal_fee_cents >= 0), PRIMARY KEY(attendant_id, date));
       CREATE TABLE IF NOT EXISTS payouts (id TEXT PRIMARY KEY, attendant_id TEXT NOT NULL REFERENCES attendants(id), amount_cents INTEGER NOT NULL CHECK(amount_cents > 0), status TEXT NOT NULL CHECK(status IN ('pending','paid','cancelled')), requested_at TEXT NOT NULL, paid_at TEXT, note TEXT NOT NULL, pix_type TEXT NOT NULL, pix_key TEXT NOT NULL, pix_owner TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS gateway_withdrawals (
+        id TEXT PRIMARY KEY, provider TEXT NOT NULL CHECK(provider IN ('beehive','poseidon')),
+        amount_cents INTEGER NOT NULL CHECK(amount_cents > 0), fee_cents INTEGER CHECK(fee_cents >= 0),
+        bank_summary TEXT NOT NULL, destination_hash TEXT NOT NULL, created_at TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('draft','sending','pending','paid','failed','unknown')),
+        provider_id TEXT, UNIQUE (provider, provider_id)
+      );
+      CREATE INDEX IF NOT EXISTS gateway_withdrawals_status ON gateway_withdrawals(provider, status);
     `));
       await store.sql.exec(controlsSchema);
       const costColumns = new Set((await store.sql.prepare('PRAGMA table_info(costs)').all()).map(column => column.name));

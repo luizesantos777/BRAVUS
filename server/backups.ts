@@ -11,7 +11,7 @@ import type { SqlDatabase, SqlValue } from './database.ts';
 
 const compress = promisify(gzip), decompress = promisify(gunzip);
 const MAX_BYTES = 128 * 1024 * 1024;
-const TABLES = ['attendants', 'checkouts', 'schema_migrations', 'batches', 'receipts', 'sales', 'costs', 'payouts', 'push_subscriptions', 'admin_push_subscriptions', 'push_server_keys', 'backup_runs', 'audit_events'] as const;
+const TABLES = ['attendants', 'checkouts', 'schema_migrations', 'batches', 'receipts', 'sales', 'costs', 'payouts', 'gateway_withdrawals', 'push_subscriptions', 'admin_push_subscriptions', 'push_server_keys', 'backup_runs', 'audit_events'] as const;
 type EncodedValue = string | number | null | { binary: string };
 interface Archive { format: 'bravus-backup'; version: 1; createdAt: string; backupId?: string; tables: { name: string; columns: string[]; rows: EncodedValue[][] }[] }
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -44,16 +44,21 @@ export async function createArchive(store: PortalStore, backupId?: string): Prom
 async function decodeArchive(bytes: Buffer): Promise<Archive> {
   if (bytes.length > MAX_BYTES) throw new Error('Invalid backup size');
   const archive = JSON.parse((await decompress(bytes, { maxOutputLength: MAX_BYTES + 1024 * 1024 })).toString('utf8')) as Archive;
-  if (archive.format !== 'bravus-backup' || archive.version !== 1 || !Array.isArray(archive.tables) || archive.tables.length !== TABLES.length || new Set(archive.tables.map(table => table.name)).size !== TABLES.length || TABLES.some(name => !archive.tables.some(table => table.name === name))) throw new Error('Invalid backup format');
+  if (archive.format !== 'bravus-backup' || archive.version !== 1 || !Array.isArray(archive.tables)) throw new Error('Invalid backup format');
+  const names = new Set(archive.tables.map(table => table.name));
+  const knownNames = new Set<string>(TABLES);
+  if (names.size !== archive.tables.length || [...names].some(name => !knownNames.has(name)) || TABLES.some(name => name !== 'gateway_withdrawals' && !names.has(name))) throw new Error('Invalid backup format');
   return archive;
 }
 async function importArchive(db: SqlDatabase, archive: Archive) {
   // Recovery always targets an empty, separate database, never the live database.
-  if (Number((await db.prepare('SELECT COUNT(*) AS count FROM attendants').get())!.count) || Number((await db.prepare('SELECT COUNT(*) AS count FROM audit_events').get())!.count)) throw new Error('Recovery requires an empty database');
+  const occupied = await db.prepare('SELECT EXISTS(SELECT 1 FROM attendants) OR EXISTS(SELECT 1 FROM audit_events) OR EXISTS(SELECT 1 FROM gateway_withdrawals) AS occupied').get();
+  if (Number(occupied?.occupied)) throw new Error('Recovery requires an empty database');
   await db.transaction(async connection => {
     for (const name of [...TABLES].reverse()) if (name !== 'audit_events') await connection.prepare(`DELETE FROM ${name}`).run();
     for (const name of TABLES) {
-      const table = archive.tables.find(item => item.name === name)!;
+      const table = archive.tables.find(item => item.name === name);
+      if (!table) continue;
       const expected = (await connection.prepare(`PRAGMA table_info(${name})`).all()).map(column => String(column.name));
       // Older archives use schema defaults for account type, account routing, and self-funded ADS.
       // A missing merchant gateway cost stays nullable until migration; all other columns remain mandatory.

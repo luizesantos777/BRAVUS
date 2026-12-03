@@ -221,7 +221,7 @@ function validateAvatar(value) {
   if (!valid || bytes.length > MAX_AVATAR_BYTES) throw new Error("A foto de perfil \xE9 inv\xE1lida.");
   return value;
 }
-var money = (cents) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(cents / 100);
+var money = (cents2) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(cents2 / 100);
 function splitGatewayFee(feeCents) {
   return Math.floor((feeCents * ATTENDANT_GATEWAY_FEE_BPS + 5e3) / 1e4);
 }
@@ -294,9 +294,9 @@ function amountToCents(value) {
   if (/^\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?$/.test(normalized)) normalized = normalized.replaceAll(".", "");
   if (!/^\d+(?:[.,]\d{1,2})?$/.test(normalized)) throw new Error("Informe um valor v\xE1lido, como 197,00.");
   const [whole, fraction = ""] = normalized.replace(",", ".").split(".");
-  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
-  if (!Number.isSafeInteger(cents) || cents <= 0 || cents > MAX_SALE_CENTS) throw new Error("O valor deve ser maior que zero e de at\xE9 R$ 1.000.000,00.");
-  return cents;
+  const cents2 = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+  if (!Number.isSafeInteger(cents2) || cents2 <= 0 || cents2 > MAX_SALE_CENTS) throw new Error("O valor deve ser maior que zero e de at\xE9 R$ 1.000.000,00.");
+  return cents2;
 }
 function inPeriod(date, period, today) {
   if (period === "all") return true;
@@ -368,11 +368,11 @@ function validateProfile(value) {
   if (!Object.hasOwn(pixLabels, pixType)) throw new Error("Selecione um tipo de chave PIX v\xE1lido.");
   if (pixType || pixKey || pixOwner) {
     if (!pixType || !pixKey || !pixOwner) throw new Error("Preencha o tipo, a chave PIX e o nome do titular.");
-    const digits = pixKey.replace(/\D/g, "");
+    const digits2 = pixKey.replace(/\D/g, "");
     if (pixType === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(pixKey)) throw new Error("A chave PIX deve ser um e-mail v\xE1lido.");
-    if (pixType === "cpf" && (digits.length !== 11 || /^(\d)\1+$/.test(digits))) throw new Error("Informe um CPF com 11 d\xEDgitos.");
-    if (pixType === "cnpj" && (digits.length !== 14 || /^(\d)\1+$/.test(digits))) throw new Error("Informe um CNPJ com 14 d\xEDgitos.");
-    if (pixType === "phone" && ![10, 11, 12, 13].includes(digits.length)) throw new Error("Informe um telefone PIX v\xE1lido, com DDD.");
+    if (pixType === "cpf" && (digits2.length !== 11 || /^(\d)\1+$/.test(digits2))) throw new Error("Informe um CPF com 11 d\xEDgitos.");
+    if (pixType === "cnpj" && (digits2.length !== 14 || /^(\d)\1+$/.test(digits2))) throw new Error("Informe um CNPJ com 14 d\xEDgitos.");
+    if (pixType === "phone" && ![10, 11, 12, 13].includes(digits2.length)) throw new Error("Informe um telefone PIX v\xE1lido, com DDD.");
     if (pixType === "random" && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pixKey)) throw new Error("Informe uma chave aleat\xF3ria PIX v\xE1lida.");
   }
   const extra = {};
@@ -644,6 +644,14 @@ var PortalStore = class _PortalStore {
       CREATE INDEX IF NOT EXISTS receipts_content_match ON receipts(length(bytes), substr(bytes, 1, 64), substr(bytes, -64));
       CREATE TABLE IF NOT EXISTS costs (attendant_id TEXT NOT NULL REFERENCES attendants(id), date TEXT NOT NULL, ads_cents INTEGER NOT NULL CHECK(ads_cents >= 0), withdrawal_fee_cents INTEGER NOT NULL CHECK(withdrawal_fee_cents >= 0), PRIMARY KEY(attendant_id, date));
       CREATE TABLE IF NOT EXISTS payouts (id TEXT PRIMARY KEY, attendant_id TEXT NOT NULL REFERENCES attendants(id), amount_cents INTEGER NOT NULL CHECK(amount_cents > 0), status TEXT NOT NULL CHECK(status IN ('pending','paid','cancelled')), requested_at TEXT NOT NULL, paid_at TEXT, note TEXT NOT NULL, pix_type TEXT NOT NULL, pix_key TEXT NOT NULL, pix_owner TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS gateway_withdrawals (
+        id TEXT PRIMARY KEY, provider TEXT NOT NULL CHECK(provider IN ('beehive','poseidon')),
+        amount_cents INTEGER NOT NULL CHECK(amount_cents > 0), fee_cents INTEGER CHECK(fee_cents >= 0),
+        bank_summary TEXT NOT NULL, destination_hash TEXT NOT NULL, created_at TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('draft','sending','pending','paid','failed','unknown')),
+        provider_id TEXT, UNIQUE (provider, provider_id)
+      );
+      CREATE INDEX IF NOT EXISTS gateway_withdrawals_status ON gateway_withdrawals(provider, status);
     `);
       await store.sql.exec(controlsSchema);
       const costColumns = new Set((await store.sql.prepare("PRAGMA table_info(costs)").all()).map((column) => column.name));
@@ -1204,14 +1212,14 @@ var PortalStore = class _PortalStore {
     });
   }
   async saveProfile(auth, input) {
-    let fields;
+    let fields2;
     try {
-      fields = validateProfile(input);
+      fields2 = validateProfile(input);
     } catch (error) {
       return invalid(error.message);
     }
     const current = await this.profile(auth);
-    await this.sql.prepare("UPDATE attendants SET name = ?, email = ?, phone = ?, pix_type = ?, pix_key = ?, pix_owner = ?, photo_url = ?, sale_alert_template = ? WHERE id = ?").run(fields.name, fields.email, fields.phone, fields.pixType, fields.pixKey, fields.pixOwner, fields.photoUrl ?? current.photoUrl, fields.saleAlertTemplate ?? current.saleAlertTemplate, auth.id);
+    await this.sql.prepare("UPDATE attendants SET name = ?, email = ?, phone = ?, pix_type = ?, pix_key = ?, pix_owner = ?, photo_url = ?, sale_alert_template = ? WHERE id = ?").run(fields2.name, fields2.email, fields2.phone, fields2.pixType, fields2.pixKey, fields2.pixOwner, fields2.photoUrl ?? current.photoUrl, fields2.saleAlertTemplate ?? current.saleAlertTemplate, auth.id);
     return await this.profile(auth);
   }
   receiptInput(value) {
@@ -1588,9 +1596,9 @@ function parseVerifiedCheckoutSale(value, expectedOrderId) {
 }
 async function verifyCheckoutSale(claim) {
   let definitiveMisses = 0;
-  for (const origin of CHECKOUT_TRANSITION_ORIGINS) {
+  for (const origin2 of CHECKOUT_TRANSITION_ORIGINS) {
     try {
-      const response = await fetch(`${origin}${CHECKOUT_VERIFIER_PATH}`, {
+      const response = await fetch(`${origin2}${CHECKOUT_VERIFIER_PATH}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(claim),
@@ -1671,13 +1679,13 @@ function createPortalHandler(store, options = {}) {
     const url = new URL(request.url ?? "/", "http://localhost");
     try {
       if (url.pathname.startsWith("/api/")) {
-        const origin = request.headers.origin;
+        const origin2 = request.headers.origin;
         const forwardedProtocol = request.headers["x-forwarded-proto"];
         const protocol = forwardedProtocol === "https" ? "https" : "http";
-        const sameOrigin = origin === `${protocol}://${request.headers.host}`;
-        if (origin && !sameOrigin && !options.allowedOrigins?.includes(origin)) throw new PortalError(403, "Origem n\xE3o permitida para este portal.");
-        if (origin) {
-          response.setHeader("Access-Control-Allow-Origin", origin);
+        const sameOrigin = origin2 === `${protocol}://${request.headers.host}`;
+        if (origin2 && !sameOrigin && !options.allowedOrigins?.includes(origin2)) throw new PortalError(403, "Origem n\xE3o permitida para este portal.");
+        if (origin2) {
+          response.setHeader("Access-Control-Allow-Origin", origin2);
           response.setHeader("Vary", "Origin");
         }
         if (request.method === "OPTIONS") {
@@ -1759,6 +1767,19 @@ function createPortalHandler(store, options = {}) {
             throw new PortalError(401, "Chave administrativa inv\xE1lida.");
           }
           const actor = { id: adminHash.toString("hex"), name: "Administrador" };
+          const withdrawalPath = "/api/admin/gateway-withdrawals";
+          if (url.pathname === withdrawalPath || url.pathname.startsWith(withdrawalPath + "/")) {
+            const withdrawals = options.gatewayWithdrawals;
+            if (!withdrawals) throw new PortalError(503, "Saques ainda n\xE3o configurados.");
+            const route2 = url.pathname.slice(withdrawalPath.length).match(/^\/([a-f0-9-]{36})\/(confirm|refresh)$/);
+            if (url.pathname === withdrawalPath && request.method === "GET") json(response, 200, await withdrawals.view());
+            else if (url.pathname === withdrawalPath && request.method === "POST") json(response, 201, await withdrawals.quote(await readJson(request, 2048)));
+            else if (route2 && request.method === "POST") {
+              if (route2[2] === "confirm") json(response, 200, await withdrawals.confirm(route2[1]));
+              else json(response, 200, await withdrawals.refresh(route2[1], await readJson(request, 2048)));
+            } else throw new PortalError(405, "M\xE9todo n\xE3o permitido.");
+            return;
+          }
           if (url.pathname === "/api/admin/audit" && request.method === "GET") {
             json(response, 200, await readAudit(store, url.searchParams));
             return;
@@ -2092,7 +2113,7 @@ import { get, put, del, issueSignedToken, presignUrl } from "@vercel/blob";
 var compress = promisify(gzip);
 var decompress = promisify(gunzip);
 var MAX_BYTES = 128 * 1024 * 1024;
-var TABLES = ["attendants", "checkouts", "schema_migrations", "batches", "receipts", "sales", "costs", "payouts", "push_subscriptions", "admin_push_subscriptions", "push_server_keys", "backup_runs", "audit_events"];
+var TABLES = ["attendants", "checkouts", "schema_migrations", "batches", "receipts", "sales", "costs", "payouts", "gateway_withdrawals", "push_subscriptions", "admin_push_subscriptions", "push_server_keys", "backup_runs", "audit_events"];
 var hash = (bytes) => createHash4("sha256").update(bytes).digest("hex");
 var pathFor = (id) => {
   if (!/^(daily-\d{4}-\d{2}-\d{2}(?:-[a-f0-9-]{36})?|manual-[a-f0-9-]{36})$/.test(id)) throw new PortalError(400, "Identificador do backup inv\xE1lido.");
@@ -2122,15 +2143,20 @@ async function createArchive(store, backupId) {
 async function decodeArchive(bytes) {
   if (bytes.length > MAX_BYTES) throw new Error("Invalid backup size");
   const archive = JSON.parse((await decompress(bytes, { maxOutputLength: MAX_BYTES + 1024 * 1024 })).toString("utf8"));
-  if (archive.format !== "bravus-backup" || archive.version !== 1 || !Array.isArray(archive.tables) || archive.tables.length !== TABLES.length || new Set(archive.tables.map((table) => table.name)).size !== TABLES.length || TABLES.some((name) => !archive.tables.some((table) => table.name === name))) throw new Error("Invalid backup format");
+  if (archive.format !== "bravus-backup" || archive.version !== 1 || !Array.isArray(archive.tables)) throw new Error("Invalid backup format");
+  const names = new Set(archive.tables.map((table) => table.name));
+  const knownNames = new Set(TABLES);
+  if (names.size !== archive.tables.length || [...names].some((name) => !knownNames.has(name)) || TABLES.some((name) => name !== "gateway_withdrawals" && !names.has(name))) throw new Error("Invalid backup format");
   return archive;
 }
 async function importArchive(db, archive) {
-  if (Number((await db.prepare("SELECT COUNT(*) AS count FROM attendants").get()).count) || Number((await db.prepare("SELECT COUNT(*) AS count FROM audit_events").get()).count)) throw new Error("Recovery requires an empty database");
+  const occupied = await db.prepare("SELECT EXISTS(SELECT 1 FROM attendants) OR EXISTS(SELECT 1 FROM audit_events) OR EXISTS(SELECT 1 FROM gateway_withdrawals) AS occupied").get();
+  if (Number(occupied?.occupied)) throw new Error("Recovery requires an empty database");
   await db.transaction(async (connection) => {
     for (const name of [...TABLES].reverse()) if (name !== "audit_events") await connection.prepare(`DELETE FROM ${name}`).run();
     for (const name of TABLES) {
       const table = archive.tables.find((item) => item.name === name);
+      if (!table) continue;
       const expected = (await connection.prepare(`PRAGMA table_info(${name})`).all()).map((column) => String(column.name));
       const optional = name === "attendants" ? ["account_kind", "partner_fee_rules", "checkout_domain", "gateway_provider"] : name === "costs" ? ["partner_ads_cents"] : name === "sales" ? ["gateway_cost_cents"] : [];
       const required = Array.isArray(table.columns) ? expected.filter((column) => !optional.includes(column) || table.columns.includes(column)) : expected;
@@ -2395,6 +2421,208 @@ var GatewayConfigSync = class {
   }
 };
 
+// server/gateway-withdrawals.ts
+import { createHash as createHash5, randomUUID as randomUUID5 } from "node:crypto";
+var origin = "https://api.conta.paybeehive.com.br/v1";
+var quoteLifetime = 10 * 6e4;
+var confirmId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+var maxCents = 2147483647;
+var digits = (value) => typeof value === "string" ? value.replace(/\D/g, "") : "";
+var positive = (value) => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+var cents = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= maxCents;
+var fields = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
+function validBank(value, document) {
+  const bank = fields(value);
+  if (bank.isActive !== true || !positive(bank.id) || digits(bank.documentNumber) !== document) return null;
+  const { id, bankCode, agencyNumber, accountNumber, accountDigit, type, legalName, documentType } = bank;
+  if (typeof bankCode !== "string" || !/^\d{1,8}$/.test(bankCode) || typeof agencyNumber !== "string" || !/^\d{1,12}$/.test(agencyNumber) || typeof accountNumber !== "string" || !/^\d{1,20}$/.test(accountNumber) || typeof accountDigit !== "string" || !/^[0-9A-Za-z]{1,4}$/.test(accountDigit) || type !== "conta_corrente" && type !== "conta_poupanca" || typeof legalName !== "string" || !legalName.trim() || legalName.length > 150 || documentType !== "cpf" && documentType !== "cnpj") return null;
+  return {
+    summary: { id: String(id), label: `Banco ${bankCode} \xB7 conta \u2022\u2022\u2022\u2022${accountNumber.slice(-4)}-${accountDigit}`, holder: legalName },
+    payload: { bankCode, agencyNumber, accountNumber, accountDigit, type, legalName, documentNumber: document, documentType }
+  };
+}
+function display(row) {
+  return {
+    id: String(row.id),
+    provider: row.provider,
+    amountCents: Number(row.amount_cents),
+    feeCents: row.fee_cents == null ? null : Number(row.fee_cents),
+    bank: JSON.parse(String(row.bank_summary)),
+    status: row.status,
+    providerId: row.provider_id == null ? null : String(row.provider_id),
+    createdAt: String(row.created_at)
+  };
+}
+var BeehiveResponseError = class extends Error {
+  httpStatus;
+  constructor(httpStatus) {
+    super("Beehive response error");
+    this.httpStatus = httpStatus;
+  }
+};
+var GatewayWithdrawals = class {
+  db;
+  env;
+  transport;
+  constructor(db, env, transport = fetch) {
+    this.db = db;
+    this.env = env;
+    this.transport = transport;
+  }
+  async request(path, body) {
+    const secret = this.env.BEEHIVE_CASHOUT_SECRET;
+    if (!secret) throw new PortalError(503, "Credencial de saque da Beehive indispon\xEDvel.");
+    const response = await this.transport(origin + path, {
+      method: body === void 0 ? "GET" : "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(12e3),
+      headers: { Accept: "application/json", Authorization: "Basic " + Buffer.from(secret + ":x").toString("base64"), ...body === void 0 ? {} : { "Content-Type": "application/json" } },
+      body: body === void 0 ? void 0 : JSON.stringify(body)
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new BeehiveResponseError(response.status);
+    }
+    const result = await response.json();
+    if (fields(result).success === false || fields(result).error) throw Error("Inconsistent Beehive response");
+    return fields(result).data ?? result;
+  }
+  async account() {
+    if (!this.env.BEEHIVE_CASHOUT_SECRET) throw new PortalError(503, "Credencial de saque da Beehive indispon\xEDvel.");
+    try {
+      const [companyValue, balanceValue] = await Promise.all([this.request("/company"), this.request("/balance/available")]);
+      const company = fields(companyValue), balance = fields(balanceValue), recipient = fields(company.defaultRecipient);
+      const document = digits(fields(recipient.document).number);
+      if (!positive(company.id) || !positive(recipient.id) || recipient.id !== balance.recipientId || !cents(balance.amount) || ![11, 14].includes(document.length)) throw Error("Unexpected account data");
+      const permission = fields(company.permissions);
+      const listed = await this.request("/recipients/" + recipient.id + "/bank-accounts");
+      if (!Array.isArray(listed)) throw Error("Unexpected account list");
+      const banks = listed.map((bank) => validBank(bank, document)).filter((bank) => bank !== null);
+      let reason;
+      if (company.blocked === true || company.apiBlocked === true || permission.transferEnabled !== true || permission.transferWithSecretEnabled !== true)
+        reason = "A Beehive n\xE3o liberou saques com a chave da API desta conta.";
+      else if (!cents(permission.transferPriceCents) || (permission.transferPricePercent ?? 0) !== 0 || !positive(permission.maxTransferAmount))
+        reason = "A Beehive n\xE3o retornou uma tarifa fixa e um limite confirmados.";
+      else if (!banks.length) reason = "A Beehive n\xE3o retornou uma conta banc\xE1ria ativa de mesma titularidade.";
+      return {
+        companyId: company.id,
+        recipientId: recipient.id,
+        balanceCents: balance.amount,
+        feeCents: cents(permission.transferPriceCents) ? permission.transferPriceCents : 0,
+        maxAmount: positive(permission.maxTransferAmount) ? permission.maxTransferAmount : 0,
+        banks,
+        reason
+      };
+    } catch {
+      throw new PortalError(503, "N\xE3o foi poss\xEDvel verificar o saldo e o destino na Beehive.");
+    }
+  }
+  async beehiveView() {
+    try {
+      const a = await this.account();
+      return { balanceCents: a.balanceCents, available: !a.reason, reason: a.reason, banks: a.banks.map((bank) => bank.summary) };
+    } catch (cause) {
+      return { balanceCents: null, available: false, banks: [], reason: cause.message };
+    }
+  }
+  async view() {
+    const [history, beehive] = await Promise.all([
+      this.db.prepare("SELECT * FROM gateway_withdrawals WHERE status <> 'draft' ORDER BY created_at DESC LIMIT 25").all(),
+      this.beehiveView()
+    ]);
+    return { accounts: {
+      beehive,
+      poseidon: { balanceCents: null, available: false, banks: [], reason: "Saque pendente de valida\xE7\xE3o com a API da Poseidon." }
+    }, history: history.map(display) };
+  }
+  async eligible(amount, bankId) {
+    const a = await this.account();
+    if (a.reason) throw new PortalError(409, a.reason);
+    const bank = a.banks.find((option) => option.summary.id === bankId);
+    if (!bank) throw new PortalError(409, "Selecione uma conta banc\xE1ria ativa da empresa.");
+    if (amount > a.maxAmount || amount + a.feeCents > a.balanceCents) throw new PortalError(400, "O valor com a taxa excede o saldo ou o limite do saque.");
+    const fingerprint = createHash5("sha256").update(JSON.stringify([a.companyId, a.recipientId, bank.payload])).digest("hex");
+    return { a, bank, fingerprint };
+  }
+  async quote(input) {
+    const value = fields(input);
+    if (value.provider !== "beehive") throw new PortalError(409, "Saque indispon\xEDvel para este gateway.");
+    if (typeof value.amount !== "string" || typeof value.bankId !== "string" || !/^\d{1,16}$/.test(value.bankId))
+      throw new PortalError(400, "Informe o valor e a conta banc\xE1ria cadastrada.");
+    let amount;
+    try {
+      amount = amountToCents(value.amount);
+    } catch {
+      throw new PortalError(400, "Informe um valor v\xE1lido em reais.");
+    }
+    if (!cents(amount) || amount === 0) throw new PortalError(400, "Informe um valor v\xE1lido em reais.");
+    const { a, bank, fingerprint } = await this.eligible(amount, value.bankId);
+    const id = randomUUID5(), createdAt = (/* @__PURE__ */ new Date()).toISOString();
+    await this.db.prepare(`INSERT INTO gateway_withdrawals
+      (id, provider, amount_cents, fee_cents, bank_summary, destination_hash, created_at, status)
+      VALUES (?, 'beehive', ?, ?, ?, ?, ?, 'draft')`).run(id, amount, a.feeCents, JSON.stringify(bank.summary), fingerprint, createdAt);
+    return { id, provider: "beehive", amountCents: amount, feeCents: a.feeCents, bank: bank.summary, status: "draft", providerId: null, createdAt };
+  }
+  async row(id) {
+    if (!confirmId.test(id)) throw new PortalError(404, "Saque n\xE3o encontrado.");
+    const row = await this.db.prepare("SELECT * FROM gateway_withdrawals WHERE id=?").get(id);
+    if (!row) throw new PortalError(404, "Saque n\xE3o encontrado.");
+    return row;
+  }
+  async copyResult(id, amount, value, expectedProviderId) {
+    const x = fields(value);
+    if (!positive(x.id) || expectedProviderId !== void 0 && String(x.id) !== expectedProviderId || x.externalRef !== id || x.amount !== amount || !cents(x.fee) || typeof x.status !== "string") throw Error("Transfer identity mismatch");
+    const states = { pending: "pending", bank_processing: "pending", success: "paid", failed: "failed" };
+    const status = states[x.status];
+    if (typeof status !== "string") throw Error("Unsupported transfer status");
+    await this.db.prepare("UPDATE gateway_withdrawals SET provider_id=?,fee_cents=?,status=? WHERE id=? AND status IN ('sending','pending','unknown')").run(String(x.id), x.fee, status, id);
+  }
+  async confirm(id) {
+    const row = await this.row(id), accepted = display(row);
+    if (accepted.status !== "draft") return accepted;
+    if (accepted.provider !== "beehive") throw new PortalError(409, "Saque indispon\xEDvel para este gateway.");
+    if (Date.now() - Date.parse(accepted.createdAt) > quoteLifetime) throw new PortalError(409, "A pr\xE9via expirou. Confira novamente o valor e o destino.");
+    const { a, bank, fingerprint } = await this.eligible(accepted.amountCents, accepted.bank.id);
+    if (a.feeCents !== accepted.feeCents || fingerprint !== row.destination_hash)
+      throw new PortalError(409, "A taxa ou a conta mudou. Gere uma nova pr\xE9via.");
+    const claimed = await this.db.prepare(`UPDATE gateway_withdrawals SET status='sending'
+      WHERE id=? AND status='draft'
+      AND NOT EXISTS (SELECT 1 FROM gateway_withdrawals WHERE provider='beehive' AND status IN ('sending','unknown'))`).run(id);
+    if (!claimed.changes) {
+      const existing = display(await this.row(id));
+      if (existing.status !== "draft") return existing;
+      throw new PortalError(409, "Aguarde a confirma\xE7\xE3o do saque anterior antes de solicitar outro.");
+    }
+    try {
+      const value = await this.request("/transfers", {
+        amount: accepted.amountCents,
+        recipientId: a.recipientId,
+        externalRef: id,
+        bankAccount: bank.payload
+      });
+      await this.copyResult(id, accepted.amountCents, value);
+    } catch (error) {
+      const refused = error instanceof BeehiveResponseError && [400, 401, 403, 422].includes(error.httpStatus);
+      await this.db.prepare("UPDATE gateway_withdrawals SET status=? WHERE id=? AND status='sending'").run(refused ? "failed" : "unknown", id);
+    }
+    return display(await this.row(id));
+  }
+  async refresh(id, input) {
+    const current = display(await this.row(id));
+    if (current.provider !== "beehive" || !["pending", "sending", "unknown"].includes(current.status)) return current;
+    const providerId = current.providerId ?? fields(input).providerId;
+    if (typeof providerId !== "string" || !/^[1-9]\d{0,15}$/.test(providerId))
+      throw new PortalError(400, "Informe o identificador da transfer\xEAncia na Beehive.");
+    try {
+      const result = await this.request("/transfers/" + providerId);
+      await this.copyResult(id, current.amountCents, result, providerId);
+      return display(await this.row(id));
+    } catch {
+      throw new PortalError(503, "A Beehive n\xE3o confirmou o status do saque. Tente atualizar mais tarde.");
+    }
+  }
+};
+
 // server/vercel.ts
 var BODY_LIMIT2 = 4 * 1024 * 1024;
 var StartupError = class extends Error {
@@ -2447,7 +2675,8 @@ function createVercelHandler(options = {}) {
         await gatewaySync.refresh();
         store.setGatewaySyncView(gatewaySync.view());
       };
-      return createPortalHandler(store, { adminKey, allowedOrigins, push, backups, cronSecret: env.CRON_SECRET, bodyLimit: BODY_LIMIT2, refreshGatewayConfig, manualSalesEnabled: options.manualSalesEnabled === true || env.BRAVUS_MANUAL_SALES === "1" });
+      const gatewayWithdrawals = new GatewayWithdrawals(store.sql, env);
+      return createPortalHandler(store, { adminKey, allowedOrigins, push, backups, gatewayWithdrawals, cronSecret: env.CRON_SECRET, bodyLimit: BODY_LIMIT2, refreshGatewayConfig, manualSalesEnabled: options.manualSalesEnabled === true || env.BRAVUS_MANUAL_SALES === "1" });
     } catch {
       store.close();
       throw new StartupError("configuration_invalid");

@@ -22,6 +22,7 @@ import { exclusiveCheckoutId, PARTNER_GATEWAY_SEED } from '../server/partner-che
 import { pdfReceiptBytes } from './pdf-fixture.ts';
 import type { CheckoutSaleVerifier, VerifiedCheckoutSale } from '../server/checkout-sales.ts';
 import { verifyCheckoutSale } from '../server/checkout-sales.ts';
+import { GatewayWithdrawals } from '../server/gateway-withdrawals.ts';
 
 const tokenA = 'fixture_attendant_a_012345678901234567890';
 const tokenB = 'fixture_attendant_b_012345678901234567890';
@@ -34,7 +35,7 @@ async function legacyRequest(store: PortalStore, token: string, input: unknown) 
   try { return new Response(JSON.stringify(await store.requestPayout(await store.authenticate(token), input)), { status: 201 }); }
   catch (error) { return new Response(JSON.stringify({ error: (error as Error).message }), { status: (error as { status?: number }).status ?? 500 }); }
 }
-async function fixture(t: TestContext, { defaultCheckoutRates = false, approveSales = true, verifyCheckoutSale }: { defaultCheckoutRates?: boolean; approveSales?: boolean; verifyCheckoutSale?: CheckoutSaleVerifier } = {}) {
+async function fixture(t: TestContext, { defaultCheckoutRates = false, approveSales = true, verifyCheckoutSale, withdrawalTransport }: { defaultCheckoutRates?: boolean; approveSales?: boolean; verifyCheckoutSale?: CheckoutSaleVerifier; withdrawalTransport?: typeof fetch } = {}) {
   const store = await PortalStore.open(':memory:');
   // General authorization and payout scenarios use an explicit fee-free checkout.
   if (!defaultCheckoutRates) (await store.adminSetCheckout('main', { name: 'Checkout principal', fee: '0', fixedFee: '0', higherTier: null }));
@@ -46,7 +47,8 @@ async function fixture(t: TestContext, { defaultCheckoutRates = false, approveSa
     deliveries.push({ endpoint: subscription.endpoint, payload: String(payload).replace('Lucro Certo Pay', 'Lucro Certo') });
     return { statusCode: 201, body: '', headers: {} };
   });
-  const server = createPortalServer(store, { allowedOrigins: ['https://portal.example'], adminKey, push, verifyCheckoutSale, manualSalesEnabled: true });
+  const gatewayWithdrawals = withdrawalTransport && new GatewayWithdrawals(store.sql, { BEEHIVE_CASHOUT_SECRET: 'fixture-secret' }, withdrawalTransport);
+  const server = createPortalServer(store, { allowedOrigins: ['https://portal.example'], adminKey, push, verifyCheckoutSale, gatewayWithdrawals, manualSalesEnabled: true });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   t.after(() => new Promise<void>(resolve => { server.close(() => { store.close(); resolve(); }); server.closeAllConnections(); }));
@@ -58,6 +60,71 @@ async function fixture(t: TestContext, { defaultCheckoutRates = false, approveSa
   };
   return { store, a, b, call, submit, push, deliveries };
 }
+test('saque Beehive exige acesso administrativo, confirma a tarifa e concilia um envio incerto sem duplicar', async t => {
+  const document = '12345678901';
+  const account = { id: 38, bankCode: '260', agencyNumber: '0001', accountNumber: '12345678', accountDigit: '9', type: 'conta_corrente', legalName: 'Empresa de teste', documentNumber: document, documentType: 'cpf', isActive: true };
+  const permissions = { transferEnabled: true, transferWithSecretEnabled: false, transferPriceCents: 999, transferPricePercent: 0, maxTransferAmount: 50000 };
+  let submitted: { amount: number; externalRef: string; bankAccount: unknown } | undefined;
+  let sends = 0;
+  const transport: typeof fetch = async (url, init) => {
+    assert.equal(new URL(String(url)).origin, 'https://api.conta.paybeehive.com.br');
+    assert.equal(new Headers(init?.headers).get('Authorization'), 'Basic ' + Buffer.from('fixture-secret:x').toString('base64'));
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/company') return Response.json({ id: 1, defaultRecipient: { id: 2, document: { number: document } }, permissions });
+    if (path === '/v1/balance/available') return Response.json({ recipientId: 2, amount: 30000 });
+    if (path === '/v1/recipients/2/bank-accounts') return Response.json([account, { ...account, id: 39, documentNumber: '11111111111' }]);
+    if (path === '/v1/transfers' && init?.method === 'POST') {
+      sends++;
+      submitted = JSON.parse(String(init.body));
+      throw new TypeError('simulated connection loss after sending');
+    }
+    if (path === '/v1/transfers/621' && submitted)
+      return Response.json({ id: 621, status: 'success', amount: submitted.amount, externalRef: submitted.externalRef, fee: 1000 });
+    return Response.json({ error: 'Unknown transfer' }, { status: 404 });
+  };
+  const { call, store } = await fixture(t, { withdrawalTransport: transport });
+  const base = '/api/admin/gateway-withdrawals';
+  const post = (path: string, body?: unknown) => call(path, adminKey, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) });
+  const proposal = { provider: 'beehive', bankId: '38', amount: '100,25' };
+  assert.equal((await call(base)).status, 401);
+  assert.equal((await call(base, '', { method: 'POST', body: JSON.stringify(proposal) })).status, 401);
+  const before = await (await call(base, adminKey)).json();
+  assert.equal(before.accounts.beehive.available, false);
+  assert.equal(before.accounts.beehive.balanceCents, 30000);
+  assert.deepEqual(before.accounts.beehive.banks.map((bank: { id: string }) => bank.id), ['38']);
+  assert.doesNotMatch(JSON.stringify(before), /12345678|12345678901|fixture-secret/);
+  assert.equal((await post(base, proposal)).status, 409);
+  permissions.transferWithSecretEnabled = true;
+  assert.equal((await post(base, { ...proposal, bankId: '39' })).status, 409);
+  assert.equal((await post(base, { ...proposal, amount: '298,00' })).status, 400);
+  const quote = await post(base, proposal);
+  assert.equal(quote.status, 201);
+  const item = await quote.json();
+  assert.equal(item.amountCents, 10025);
+  assert.equal(item.feeCents, 999);
+  assert.equal(sends, 0);
+  const confirmPath = `${base}/${item.id}/confirm`;
+  permissions.transferPriceCents = 1000;
+  assert.equal((await post(confirmPath)).status, 409);
+  permissions.transferPriceCents = 999;
+  assert.equal(sends, 0);
+  const results = await Promise.all([post(confirmPath), post(confirmPath)]);
+  assert.ok(results.every(response => response.status === 200));
+  assert.equal(sends, 1);
+  assert.equal(submitted?.externalRef, item.id);
+  assert.deepEqual(submitted?.bankAccount, {
+    bankCode: '260', agencyNumber: '0001', accountNumber: '12345678', accountDigit: '9', type: 'conta_corrente', legalName: 'Empresa de teste', documentNumber: document, documentType: 'cpf',
+  });
+  assert.equal((await (await post(confirmPath)).json()).status, 'unknown');
+  const duplicate = await (await post(base, proposal)).json();
+  assert.equal((await post(`${base}/${duplicate.id}/confirm`)).status, 409);
+  const reconciled = await (await post(`${base}/${item.id}/refresh`, { providerId: '621' })).json();
+  assert.equal(reconciled.status, 'paid');
+  assert.equal(reconciled.providerId, '621');
+  assert.equal(reconciled.feeCents, 1000);
+  assert.equal(sends, 1);
+  assert.equal(Number((await store.sql.prepare('SELECT COUNT(*) AS count FROM payouts').get())?.count), 0);
+});
 test('checkout individual identifica atendentes e parceiros ativos sem expor o acesso privado', async t => {
   const { store, a, b, call } = await fixture(t);
   const partner = await store.createPartner('Parceiro Teste');

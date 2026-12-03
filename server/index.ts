@@ -1,6 +1,7 @@
 import { dirname, resolve } from 'node:path';
 import { PortalStore } from './store.ts';
 import { createPortalServer } from './http.ts';
+import { GatewayWithdrawals } from './gateway-withdrawals.ts';
 import { loadAdminKey } from './admin-key.ts';
 import { loadDatabasePushKeys, loadPushKeys, PushService } from './push.ts';
 import { BackupService, privateBlob, privateFolder } from './backups.ts';
@@ -16,7 +17,8 @@ const adminKey = loadAdminKey(adminKeyPath, process.env.BRAVUS_ADMIN_KEY);
 const allowedOrigins = (process.env.BRAVUS_ALLOWED_ORIGINS ?? '').split(',').map(origin => origin.trim()).filter(Boolean);
 const push = new PushService(store, remote ? await loadDatabasePushKeys(store) : loadPushKeys(resolve(dirname(databasePath), 'push-keys.json')));
 const backups = new BackupService(store, process.env.BLOB_READ_WRITE_TOKEN ? privateBlob(process.env.BLOB_READ_WRITE_TOKEN) : remote ? null : privateFolder(resolve(dirname(databasePath), 'automatic-backups')));
-const server = createPortalServer(store, { staticDir: resolve('dist'), allowedOrigins, adminKey, push, backups, cronSecret: process.env.CRON_SECRET, manualSalesEnabled: false });
+const gatewayWithdrawals = new GatewayWithdrawals(store.sql, process.env);
+const server = createPortalServer(store, { staticDir: resolve('dist'), allowedOrigins, adminKey, push, backups, gatewayWithdrawals, cronSecret: process.env.CRON_SECRET, manualSalesEnabled: false });
 const backupTimer = setInterval(() => { void backups.run('daily').catch(() => undefined); }, 60 * 60_000); backupTimer.unref();
 server.listen(port, '0.0.0.0', () => {
   console.log(`BRAVUS API e interface iniciadas na porta ${port}.`);

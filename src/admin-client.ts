@@ -7,6 +7,7 @@ import { financialCsv } from './admin-domain.ts';
 import type { AuditPage, BackupRecord, BackupStatus, FinancialReport } from './admin-domain.ts';
 import { receiptViewFromBlob, receiptViewFromInput } from './receipts.ts';
 import type { ReceiptView } from './receipts.ts';
+import type { GatewayWithdrawal, GatewayWithdrawalProvider, GatewayWithdrawalsView } from './gateway-withdrawal-domain.ts';
 
 export const adminUnavailable = !import.meta.env.VITE_API_URL && window.location.hostname.endsWith('.github.io');
 
@@ -37,6 +38,16 @@ export class AdminClient {
   audit(start: string, end: string, action = '', page = 1) { return this.request<AuditPage>('/audit?' + new URLSearchParams({ start, end, action, page: String(page) })); }
   backups() { return this.request<BackupStatus>('/backups'); }
   createBackup() { return this.request<BackupRecord>('/backups', 'POST', undefined, 120_000); }
+  gatewayWithdrawals() { return this.request<GatewayWithdrawalsView>('/gateway-withdrawals', 'GET', undefined, 45_000); }
+  quoteGatewayWithdrawal(provider: GatewayWithdrawalProvider, amount: string, bankId: string) {
+    return this.request<GatewayWithdrawal>('/gateway-withdrawals', 'POST', { provider, amount, bankId }, 45_000);
+  }
+  confirmGatewayWithdrawal(id: string) {
+    return this.request<GatewayWithdrawal>(`/gateway-withdrawals/${id}/confirm`, 'POST', undefined, 55_000);
+  }
+  refreshGatewayWithdrawal(id: string, providerId?: string) {
+    return this.request<GatewayWithdrawal>(`/gateway-withdrawals/${id}/refresh`, 'POST', { providerId });
+  }
   async download(path: string, filename: string) {
     const controller = new AbortController(), timer = window.setTimeout(() => controller.abort(), 120_000);
     try {

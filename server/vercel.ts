@@ -6,6 +6,7 @@ import { loadDatabasePushKeys, PushService } from './push.ts';
 import type { TursoConnection } from './database.ts';
 import { BackupService, privateBlob } from './backups.ts';
 import { GatewayConfigSync } from './gateway-sync.ts';
+import { GatewayWithdrawals } from './gateway-withdrawals.ts';
 
 const BODY_LIMIT = 4 * 1024 * 1024;
 type Environment = Record<string, string | undefined>;
@@ -57,7 +58,8 @@ export function createVercelHandler(options: Options = {}) {
         await gatewaySync.refresh();
         store.setGatewaySyncView(gatewaySync.view());
       };
-      return createPortalHandler(store, { adminKey, allowedOrigins, push, backups, cronSecret: env.CRON_SECRET, bodyLimit: BODY_LIMIT, refreshGatewayConfig, manualSalesEnabled: options.manualSalesEnabled === true || env.BRAVUS_MANUAL_SALES === '1' });
+      const gatewayWithdrawals = new GatewayWithdrawals(store.sql, env);
+      return createPortalHandler(store, { adminKey, allowedOrigins, push, backups, gatewayWithdrawals, cronSecret: env.CRON_SECRET, bodyLimit: BODY_LIMIT, refreshGatewayConfig, manualSalesEnabled: options.manualSalesEnabled === true || env.BRAVUS_MANUAL_SALES === '1' });
     } catch { store.close(); throw new StartupError('configuration_invalid'); }
   }
 

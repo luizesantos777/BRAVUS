@@ -151,7 +151,7 @@ export default function Admin() {
     {error && !createOpen && <p className="admin-alert" role="alert">{error}</p>}{notice && <p className="admin-success" role="status"><Check size={15} />{notice}</p>}
   </main><footer className="portal-footer"><span><span className="footer-brand">Lucro Certo Pay BRASIL</span> · Administração</span><a href={back}>Portal do Atendente</a></footer>
     {routingAccount && client && <Modal title={`Checkout e gateway · ${routingAccount.name}`} close={() => { if (!busy) setRoutingAccount(null); }}>
-      <p className="dialog-description">O checkout define o domínio do link. A gateway escolhida vale para novos pedidos; pedidos já iniciados mantêm o provedor registrado. Uma seleção explícita não troca para outra gateway: se estiver indisponível, novos pagamentos serão bloqueados. Selecione “Usar gateway global” para aplicar as regras globais de roteamento.</p>
+      <p className="dialog-description">O checkout define o domínio do link. A gateway escolhida vale para novos Pix fora do horário exclusivo da Poseidon e tem prioridade sobre as faixas de valor. Durante o horário exclusivo, novos Pix são emitidos pela Poseidon. Pedidos já iniciados mantêm a gateway original.</p>
       <form className="admin-form" onSubmit={async event => { event.preventDefault(); if (await action(async () => { const saved = await client.setRouting(routingAccount.id, checkoutDomain, gatewayProvider); if (saved.checkoutDomain !== checkoutDomain || saved.gatewayProvider !== (gatewayProvider || null)) throw new ApiError('A API não confirmou a gateway selecionada. Atualize o painel e tente novamente.', 409); }, 'Checkout e gateway atualizados.')) setRoutingAccount(null); }}><fieldset disabled={busy}>
         <div className="form-grid">
           <label>Domínio do checkout<select required value={checkoutDomain} onChange={event => setCheckoutDomain(event.target.value as CheckoutDomain)}><option value="bravus">Pagamento Bravus</option><option value="biotwo">Bio Two Confecções</option><option value="raizbruta">Raiz Bruta</option></select></label>
@@ -159,6 +159,7 @@ export default function Admin() {
         </div>
         {checkoutDomain === 'biotwo' && <p className="section-description">O domínio Bio Two só estará acessível quando os registros DNS estiverem validados pela Vercel.</p>}
         <p className="section-description">{data?.gatewaySync?.state === 'synced' ? 'Status das gateways sincronizado com o painel de pagamento. ' : 'Status de sincronização das gateways indisponível. ' }A seleção por conta não altera credenciais nem regras do painel de gateways. Cartão de crédito continua dependendo do Beehive. Se a gateway selecionada não estiver configurada, nenhum pagamento será gerado por outra gateway; use “Usar gateway global” para permitir o roteamento padrão.</p>
+        {error && <p className="admin-alert" role="alert">{error}</p>}
         <div className="dialog-actions"><button type="button" className="button secondary" onClick={() => setRoutingAccount(null)}>Cancelar</button><button className="button primary">Salvar checkout e gateway</button></div>
       </fieldset></form>
     </Modal>}

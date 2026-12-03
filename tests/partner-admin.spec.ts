@@ -74,6 +74,8 @@ test('admin não confirma alteração de gateway sem a API devolver o valor pers
   await dialog.getByRole('combobox', { name: 'Gateway de pagamento', exact: true }).selectOption('beehive');
   await page.route(`/api/admin/attendants/${id}/routing`, route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ saved: true }) }));
   await dialog.getByRole('button', { name: 'Salvar checkout e gateway', exact: true }).click();
-  await expect(page.getByRole('alert')).toContainText('A API não confirmou a gateway selecionada.');
+  const alert = dialog.getByRole('alert');
+  await expect(alert).toContainText('A API não confirmou a gateway selecionada.');
+  await expect(alert).toBeVisible();
   await expect(dialog).toBeVisible();
 });

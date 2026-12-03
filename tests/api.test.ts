@@ -157,8 +157,8 @@ test('checkout confirmado é aprovado uma única vez para a conta verificada e c
   assert.equal(partnerSale.status, 'approved');
   assert.equal(partnerSale.checkoutId, 'partner');
   assert.equal(partnerSale.amountCents, 2_147_483_647);
-  assert.equal(partnerSale.feeCents, 257_698_238);
-  assert.equal(partnerSale.attendantFeeCents, 257_698_238);
+  assert.equal(partnerSale.feeCents, 322_122_747);
+  assert.equal(partnerSale.attendantFeeCents, 322_122_747);
   assert.equal((await submit(register(b.id, 'poseidon', 2_147_483_648))).status, 503);
   assert.equal((await submit(register(b.id, 'poseidon', 0))).status, 503);
 
@@ -174,6 +174,45 @@ test('checkout confirmado é aprovado uma única vez para a conta verificada e c
   assert.equal((await store.sales({ id: b.id }))[0].status, 'approved');
   assert.equal((await submit(register(b.id, 'poseidon', 1))).status, 200);
   assert.ok((await store.sales({ id: b.id })).some(sale => sale.amountCents === 1 && sale.status === 'approved'));
+});
+
+test('vendas Beehive de parceiros e atendentes usam a tarifa confirmada e preservam os 17%', async t => {
+  const proof = 'a'.repeat(64), confirmed = new Map<string, VerifiedCheckoutSale>();
+  const { store, a, b, call } = await fixture(t, { verifyCheckoutSale: async claim => confirmed.get(claim.orderId) ?? null });
+  const partner = await store.createPartner('Parceiro com tarifa padrão');
+  const partner17 = await store.createPartner('Parceiro com 17 por cento');
+  await store.adminSetRate(a.id, { fee: '11', fixedFee: '1,50' });
+  await store.adminSetRate(partner17.id, { fee: '17', fixedFee: '2' });
+  await store.adminSetRate(b.id, { fee: '17', fixedFee: '2' });
+  await store.adminSetRouting(partner.id, { checkoutDomain: 'raizbruta', gatewayProvider: 'beehive' });
+  await store.adminSetRouting(a.id, { checkoutDomain: 'bravus', gatewayProvider: 'poseidon' });
+  const date = businessToday(), time = '10:23';
+  const receipt = { name: 'comprovante.pdf', mime: 'application/pdf', base64: pdfReceiptBytes().toString('base64') };
+  const submit = (orderId: string) => call('/api/integrations/checkout-sales', '', { method: 'POST', body: JSON.stringify({ orderId, proof }) });
+  let defaultPartnerOrder = '';
+  for (const [accountId, provider, expectedFee, expectedShare] of [
+    [partner.id, 'beehive', 1700, 1700],
+    [a.id, 'beehive', 1700, 850],
+    [partner17.id, 'beehive', 1900, 1900],
+    [b.id, 'beehive_card', 1900, 950],
+    [partner.id, 'poseidon', 1400, 1400],
+    [a.id, 'poseidon', 1250, 625],
+  ] as const) {
+    const orderId = randomUUID();
+    confirmed.set(orderId, { orderId, accountId, amountCents: 10000, provider, date, time, receipt });
+    const response = await submit(orderId);
+    assert.equal(response.status, 200);
+    const { saleId } = await response.json();
+    const recorded = (await store.sales({ id: accountId })).find(sale => sale.id === saleId);
+    assert.equal(recorded?.amountCents, 10000);
+    assert.equal(recorded?.feeCents, expectedFee);
+    assert.equal(recorded?.attendantFeeCents, expectedShare);
+    if (accountId === partner.id && provider === 'beehive') defaultPartnerOrder = orderId;
+  }
+  await store.adminSetRate(partner.id, { fee: '17', fixedFee: '2' });
+  const replay = await (await submit(defaultPartnerOrder)).json();
+  assert.equal(replay.duplicate, true);
+  assert.equal((await store.sales({ id: partner.id })).find(sale => sale.id === replay.saleId)?.feeCents, 1700);
 });
 test('checkout aprovado automaticamente notifica o admin uma vez e não repete no resgate', async t => {
   const proof = 'c'.repeat(64), confirmed = new Map<string, VerifiedCheckoutSale>();

@@ -135,8 +135,10 @@ export function checkoutFee(amountCents: number, checkout: Checkout): number {
   if (checkout.maxAmountCents != null && amountCents > checkout.maxAmountCents) throw new Error(`${checkout.name}: valor máximo de ${money(checkout.maxAmountCents)} por venda.`);
   return checkoutTariffFee(amountCents, checkout);
 }
-export function checkoutTariffFee(amountCents: number, checkout: Checkout): number {
-  const tariff = checkout.higherTier && amountCents > checkout.higherTier.aboveAmountCents ? checkout.higherTier : checkout;
+export function checkoutTariffFee(amountCents: number, checkout: Checkout, verifiedProvider?: string): number {
+  const configured = checkout.higherTier && amountCents > checkout.higherTier.aboveAmountCents ? checkout.higherTier : checkout;
+  const usesBeehive = verifiedProvider === 'beehive' || verifiedProvider === 'beehive_card';
+  const tariff = usesBeehive && configured.feeBps !== 1700 ? BEEHIVE_SALE_TARIFF : configured;
   return Math.floor((amountCents * tariff.feeBps + 5000) / 10000) + tariff.fixedFeeCents;
 }
 export function checkoutRateLabel(checkout: Checkout, amountCents?: number): string {
@@ -150,6 +152,7 @@ export function checkoutRateLabel(checkout: Checkout, amountCents?: number): str
 }
 export const MANUAL_PIX_TARIFF = { feeBps: 699, fixedFeeCents: 169, minAmountCents: 500, higherTier: null, maxAmountCents: null };
 export const CHECKOUT_PIX_TARIFF = { feeBps: 1500, fixedFeeCents: 199, minAmountCents: 1, higherTier: null, maxAmountCents: 100000 };
+export const BEEHIVE_SALE_TARIFF = { feeBps: 1500, fixedFeeCents: 200 };
 export const BUCKPAY_TARIFF = { ...CHECKOUT_PIX_TARIFF, feeBps: 699, fixedFeeCents: 169 };
 export function percentageToBps(value: string): number {
   if (!/^\d{1,3}(?:[.,]\d{1,2})?$/.test(value.trim())) throw new Error('Informe um percentual entre 0 e 100, com até duas casas decimais.');

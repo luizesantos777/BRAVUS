@@ -262,12 +262,15 @@ function checkoutFee(amountCents, checkout) {
   if (checkout.maxAmountCents != null && amountCents > checkout.maxAmountCents) throw new Error(`${checkout.name}: valor m\xE1ximo de ${money(checkout.maxAmountCents)} por venda.`);
   return checkoutTariffFee(amountCents, checkout);
 }
-function checkoutTariffFee(amountCents, checkout) {
-  const tariff = checkout.higherTier && amountCents > checkout.higherTier.aboveAmountCents ? checkout.higherTier : checkout;
+function checkoutTariffFee(amountCents, checkout, verifiedProvider) {
+  const configured = checkout.higherTier && amountCents > checkout.higherTier.aboveAmountCents ? checkout.higherTier : checkout;
+  const usesBeehive = verifiedProvider === "beehive" || verifiedProvider === "beehive_card";
+  const tariff = usesBeehive && configured.feeBps !== 1700 ? BEEHIVE_SALE_TARIFF : configured;
   return Math.floor((amountCents * tariff.feeBps + 5e3) / 1e4) + tariff.fixedFeeCents;
 }
 var MANUAL_PIX_TARIFF = { feeBps: 699, fixedFeeCents: 169, minAmountCents: 500, higherTier: null, maxAmountCents: null };
 var CHECKOUT_PIX_TARIFF = { feeBps: 1500, fixedFeeCents: 199, minAmountCents: 1, higherTier: null, maxAmountCents: 1e5 };
+var BEEHIVE_SALE_TARIFF = { feeBps: 1500, fixedFeeCents: 200 };
 var BUCKPAY_TARIFF = { ...CHECKOUT_PIX_TARIFF, feeBps: 699, fixedFeeCents: 169 };
 function percentageToBps(value) {
   if (!/^\d{1,3}(?:[.,]\d{1,2})?$/.test(value.trim())) throw new Error("Informe um percentual entre 0 e 100, com at\xE9 duas casas decimais.");
@@ -1265,7 +1268,7 @@ var PortalStore = class _PortalStore {
       const checkouts = accountCheckouts(await store.checkoutsFor(auth), profile.accountKind, profile.partnerFeeRules, sale.date);
       const checkout = profile.accountKind === "partner" || checkouts.length === 1 && isExclusiveCheckout(checkouts[0].id) ? checkouts[0] : requestedCheckoutId ? checkouts.find((item) => item.id === requestedCheckoutId) : checkouts.find((item) => item.id === (sale.provider === "buckpay" ? "buckpay" : "main"));
       if (!checkout) throw new PortalError(503, "Tarifa do checkout indispon\xEDvel.");
-      const feeCents = checkoutTariffFee(sale.amountCents, checkout);
+      const feeCents = checkoutTariffFee(sale.amountCents, checkout, sale.provider);
       const receipt = store.receiptInput(sale.receipt);
       const batchId = randomUUID2(), createdAt = (/* @__PURE__ */ new Date()).toISOString();
       await store.sql.prepare("INSERT INTO batches VALUES (?, ?, ?, ?)").run(batchId, profile.id, requestKey, payloadHash);

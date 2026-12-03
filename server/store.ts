@@ -712,7 +712,7 @@ export class PortalStore {
           : checkouts.find(item => item.id === (sale.provider === 'buckpay' ? 'buckpay' : 'main'));
       if (!checkout) throw new PortalError(503, 'Tarifa do checkout indisponível.');
       // The trusted checkout has already charged this amount. A manual-entry ceiling does not apply to imports.
-      const feeCents = checkoutTariffFee(sale.amountCents, checkout);
+      const feeCents = checkoutTariffFee(sale.amountCents, checkout, sale.provider);
       const receipt = store.receiptInput(sale.receipt);
       const batchId = randomUUID(), createdAt = new Date().toISOString();
       await store.sql.prepare('INSERT INTO batches VALUES (?, ?, ?, ?)').run(batchId, profile.id, requestKey, payloadHash);

@@ -243,12 +243,14 @@ test('checkout confirmado é aprovado uma única vez para a conta verificada e c
   assert.ok((await store.sales({ id: b.id })).some(sale => sale.amountCents === 1 && sale.status === 'approved'));
 });
 
-test('vendas Beehive de parceiros e atendentes usam a tarifa confirmada e preservam os 17%', async t => {
+test('vendas Beehive respeitam tarifas individuais e preservam o padrão sem configuração', async t => {
   const proof = 'a'.repeat(64), confirmed = new Map<string, VerifiedCheckoutSale>();
   const { store, a, b, call } = await fixture(t, { verifyCheckoutSale: async claim => confirmed.get(claim.orderId) ?? null });
   const partner = await store.createPartner('Parceiro com tarifa padrão');
+  const partner12 = await store.createPartner('Parceiro com 12 por cento');
   const partner17 = await store.createPartner('Parceiro com 17 por cento');
   await store.adminSetRate(a.id, { fee: '11', fixedFee: '1,50' });
+  await store.adminSetRate(partner12.id, { fee: '12', fixedFee: '2' });
   await store.adminSetRate(partner17.id, { fee: '17', fixedFee: '2' });
   await store.adminSetRate(b.id, { fee: '17', fixedFee: '2' });
   await store.adminSetRouting(partner.id, { checkoutDomain: 'raizbruta', gatewayProvider: 'beehive' });
@@ -259,7 +261,8 @@ test('vendas Beehive de parceiros e atendentes usam a tarifa confirmada e preser
   let defaultPartnerOrder = '';
   for (const [accountId, provider, expectedFee, expectedShare] of [
     [partner.id, 'beehive', 1700, 1700],
-    [a.id, 'beehive', 1700, 850],
+    [partner12.id, 'beehive', 1400, 1400],
+    [a.id, 'beehive', 1250, 625],
     [partner17.id, 'beehive', 1900, 1900],
     [b.id, 'beehive_card', 1900, 950],
     [partner.id, 'poseidon', 1400, 1400],

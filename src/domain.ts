@@ -135,10 +135,10 @@ export function checkoutFee(amountCents: number, checkout: Checkout): number {
   if (checkout.maxAmountCents != null && amountCents > checkout.maxAmountCents) throw new Error(`${checkout.name}: valor máximo de ${money(checkout.maxAmountCents)} por venda.`);
   return checkoutTariffFee(amountCents, checkout);
 }
-export function checkoutTariffFee(amountCents: number, checkout: Checkout, verifiedProvider?: string): number {
+export function checkoutTariffFee(amountCents: number, checkout: Checkout, verifiedProvider?: string, hasIndividualTariff = false): number {
   const configured = checkout.higherTier && amountCents > checkout.higherTier.aboveAmountCents ? checkout.higherTier : checkout;
   const usesBeehive = verifiedProvider === 'beehive' || verifiedProvider === 'beehive_card';
-  const tariff = usesBeehive && configured.feeBps !== 1700 ? BEEHIVE_SALE_TARIFF : configured;
+  const tariff = usesBeehive && !hasIndividualTariff && configured.feeBps !== 1700 ? BEEHIVE_SALE_TARIFF : configured;
   return Math.floor((amountCents * tariff.feeBps + 5000) / 10000) + tariff.fixedFeeCents;
 }
 export function checkoutRateLabel(checkout: Checkout, amountCents?: number): string {

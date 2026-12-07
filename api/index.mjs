@@ -181,6 +181,57 @@ import { createHash as createHash2, timingSafeEqual } from "node:crypto";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
+// server/controls-schema.ts
+import { randomUUID } from "node:crypto";
+async function appendAudit(db, actor, action, targetId, targetName, before, after) {
+  if (JSON.stringify(before) === JSON.stringify(after)) return;
+  await db.prepare("INSERT INTO audit_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(randomUUID(), (/* @__PURE__ */ new Date()).toISOString(), actor.id, actor.name, action, targetId, targetName, before === null ? null : JSON.stringify(before), after === null ? null : JSON.stringify(after));
+}
+var controlsSchema = `
+  CREATE TABLE IF NOT EXISTS audit_events (
+    id TEXT PRIMARY KEY, created_at TEXT NOT NULL, actor_id TEXT NOT NULL, actor_name TEXT NOT NULL,
+    action TEXT NOT NULL, target_id TEXT NOT NULL, target_name TEXT NOT NULL, before_json TEXT, after_json TEXT
+  );
+  CREATE INDEX IF NOT EXISTS audit_created ON audit_events(created_at DESC, id);
+  CREATE INDEX IF NOT EXISTS audit_action_created ON audit_events(action, created_at DESC);
+  CREATE INDEX IF NOT EXISTS audit_target_action ON audit_events(target_id, action);
+  CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit_events BEGIN SELECT RAISE(ABORT, 'Audit entries are immutable'); END;
+  CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_events BEGIN SELECT RAISE(ABORT, 'Audit entries are immutable'); END;
+  CREATE TABLE IF NOT EXISTS backup_runs (
+    id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('daily','manual')),
+    status TEXT NOT NULL CHECK(status IN ('running','verified','failed')), started_at TEXT NOT NULL,
+    verified_at TEXT, size_bytes INTEGER NOT NULL DEFAULT 0, sha256 TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', day_key TEXT
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS backup_daily_active ON backup_runs(day_key) WHERE status IN ('running','verified');
+  CREATE TABLE IF NOT EXISTS push_server_keys (id INTEGER PRIMARY KEY CHECK(id=1), public_key TEXT NOT NULL, private_key TEXT NOT NULL);
+`;
+
+// server/beehive-cost-migration.ts
+var BEEHIVE_COST_MIGRATION = "beehive-pix-history-599-plus-199-2026-12-07-v1";
+async function recalculateBeehiveCosts(db) {
+  if (await db.prepare("SELECT id FROM schema_migrations WHERE id=?").get(BEEHIVE_COST_MIGRATION)) return;
+  const sales = await db.prepare(`SELECT s.id,s.amount_cents,s.gateway_cost_cents,a.name FROM sales s
+    JOIN attendants a ON a.id=s.attendant_id
+    WHERE EXISTS(SELECT 1 FROM audit_events e WHERE e.target_id=s.id AND e.action='sale.approved'
+      AND e.actor_id='checkout-sites' AND json_valid(e.after_json)
+      AND json_extract(e.after_json,'$.provider')='beehive')`).all();
+  for (const sale of sales) {
+    const fee = Math.floor((Number(sale.amount_cents) * 599 + 5e3) / 1e4) + 199;
+    if (sale.gateway_cost_cents != null && Number(sale.gateway_cost_cents) === fee) continue;
+    await appendAudit(
+      db,
+      { id: "system", name: "Sistema / custo Beehive confirmado" },
+      "partner.gateway_cost_recorded",
+      String(sale.id),
+      String(sale.name),
+      { gatewayCostCents: sale.gateway_cost_cents == null ? null : Number(sale.gateway_cost_cents) },
+      { gatewayCostCents: fee, feeBps: 599, fixedFeeCents: 199, provider: "beehive", reason: "Rec\xE1lculo hist\xF3rico solicitado" }
+    );
+    await db.prepare("UPDATE sales SET gateway_cost_cents=? WHERE id=?").run(fee, String(sale.id));
+  }
+  await db.prepare("INSERT INTO schema_migrations VALUES (?)").run(BEEHIVE_COST_MIGRATION);
+}
+
 // src/domain.ts
 var gatewayProviderIds = ["gestao", "poseidon", "beehive"];
 function isGatewayProviderId(value) {
@@ -449,31 +500,6 @@ async function openDatabase(source) {
 
 // server/store.ts
 import { createHash, randomBytes, randomUUID as randomUUID2 } from "node:crypto";
-
-// server/controls-schema.ts
-import { randomUUID } from "node:crypto";
-async function appendAudit(db, actor, action, targetId, targetName, before, after) {
-  if (JSON.stringify(before) === JSON.stringify(after)) return;
-  await db.prepare("INSERT INTO audit_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(randomUUID(), (/* @__PURE__ */ new Date()).toISOString(), actor.id, actor.name, action, targetId, targetName, before === null ? null : JSON.stringify(before), after === null ? null : JSON.stringify(after));
-}
-var controlsSchema = `
-  CREATE TABLE IF NOT EXISTS audit_events (
-    id TEXT PRIMARY KEY, created_at TEXT NOT NULL, actor_id TEXT NOT NULL, actor_name TEXT NOT NULL,
-    action TEXT NOT NULL, target_id TEXT NOT NULL, target_name TEXT NOT NULL, before_json TEXT, after_json TEXT
-  );
-  CREATE INDEX IF NOT EXISTS audit_created ON audit_events(created_at DESC, id);
-  CREATE INDEX IF NOT EXISTS audit_action_created ON audit_events(action, created_at DESC);
-  CREATE INDEX IF NOT EXISTS audit_target_action ON audit_events(target_id, action);
-  CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit_events BEGIN SELECT RAISE(ABORT, 'Audit entries are immutable'); END;
-  CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_events BEGIN SELECT RAISE(ABORT, 'Audit entries are immutable'); END;
-  CREATE TABLE IF NOT EXISTS backup_runs (
-    id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('daily','manual')),
-    status TEXT NOT NULL CHECK(status IN ('running','verified','failed')), started_at TEXT NOT NULL,
-    verified_at TEXT, size_bytes INTEGER NOT NULL DEFAULT 0, sha256 TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', day_key TEXT
-  );
-  CREATE UNIQUE INDEX IF NOT EXISTS backup_daily_active ON backup_runs(day_key) WHERE status IN ('running','verified');
-  CREATE TABLE IF NOT EXISTS push_server_keys (id INTEGER PRIMARY KEY CHECK(id=1), public_key TEXT NOT NULL, private_key TEXT NOT NULL);
-`;
 
 // server/partner-checkouts.ts
 var PARTNER_GATEWAY_SEED = {
@@ -768,6 +794,7 @@ var PortalStore = class _PortalStore {
       await store.recordPartnerGatewayCosts();
       await store.applyPartnerFixedFee();
       await applyRequestedPartnerTariff(store.sql);
+      await recalculateBeehiveCosts(store.sql);
     });
   }
   /** Runs inside initialization's write transaction, including the audit and marker. */

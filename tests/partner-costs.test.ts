@@ -157,3 +157,20 @@ test('importação Beehive conserva o custo confirmado do pedido, inclusive zero
   assert.deepEqual(sales.map(s=>Number(s.gateway_cost_cents)),[0,798]);
  } finally {store.close();}
 });
+
+
+test('recálculo histórico aplica 5,99% + 1,99 só a PIX Beehive, sem mudar taxas, aprovações ou outros provedores', async () => {
+ const store=await PortalStore.open(':memory:');try {
+  const partner=await store.createPartner('Histórico Beehive');
+  for(const provider of ['beehive','poseidon','beehive_card']) await store.recordCheckoutSale({orderId:randomUUID(),accountId:partner.id,amountCents:10000,provider,gatewayCostCents:400,date:businessToday(),time:'12:00',receipt:{name:'confirmado.pdf',mime:'application/pdf',base64:pdfReceiptBytes().toString('base64')}});
+  const before=await store.sql.prepare('SELECT * FROM sales ORDER BY id').all();
+  const bee=await store.sql.prepare("SELECT target_id FROM audit_events WHERE action='sale.approved' AND json_extract(after_json,'$.provider')='beehive'").get();
+  const { recalculateBeehiveCosts, BEEHIVE_COST_MIGRATION }=await import('../server/beehive-cost-migration.ts');
+  await store.sql.prepare('DELETE FROM schema_migrations WHERE id=?').run(BEEHIVE_COST_MIGRATION);
+  await store.sql.transaction(db=>recalculateBeehiveCosts(db));
+  const after=await store.sql.prepare('SELECT * FROM sales ORDER BY id').all();
+  assert.deepEqual(after.map(s=>({...s})),before.map(s=>({...s,gateway_cost_cents:s.id===bee!.target_id?798:s.gateway_cost_cents})));
+  const audit=await store.sql.prepare('SELECT count(*) AS n FROM audit_events').get();
+  await store.sql.transaction(db=>recalculateBeehiveCosts(db));assert.deepEqual(await store.sql.prepare('SELECT count(*) AS n FROM audit_events').get(),audit);
+ } finally {store.close();}
+});

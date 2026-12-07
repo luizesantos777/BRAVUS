@@ -548,10 +548,20 @@ var TECNINHO_PARTNER_TARIFF = {
   allSales: true,
   accountCreatedBefore: "2999-12-31T23:59:59.999Z"
 };
+var DEDA_PARTNER_TARIFF = {
+  migration: "named-deda-20-percent-300-all-sales-2026-12-07-v1",
+  name: "deda",
+  effectiveFrom: "0001-01-01",
+  feeBps: 2e3,
+  fixedFeeCents: 300,
+  allSales: true,
+  accountCreatedBefore: "2026-12-08T03:00:00.000Z"
+};
 async function applyRequestedPartnerTariff(db) {
   await applyTariff(db, REQUESTED_PARTNER_TARIFF);
   await applyTariff(db, CAPITAL_PARTNER_TARIFF);
   await applyTariff(db, TECNINHO_PARTNER_TARIFF);
+  await applyTariff(db, DEDA_PARTNER_TARIFF);
 }
 async function applyTariff(db, rule) {
   if (await db.prepare("SELECT id FROM schema_migrations WHERE id = ?").get(rule.migration)) return;

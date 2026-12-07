@@ -29,11 +29,19 @@ export const TECNINHO_PARTNER_TARIFF = {
   accountCreatedBefore: '2999-12-31T23:59:59.999Z',
 } as const;
 
+export const DEDA_PARTNER_TARIFF = {
+  migration: 'named-deda-20-percent-300-all-sales-2026-12-07-v1',
+  name: 'deda', effectiveFrom: '0001-01-01', feeBps: 2000, fixedFeeCents: 300,
+  allSales: true,
+  accountCreatedBefore: '2026-12-08T03:00:00.000Z',
+} as const;
+
 /** Called inside initialize's write transaction, after earlier default migrations. */
 export async function applyRequestedPartnerTariff(db: SqlDatabase) {
   await applyTariff(db, REQUESTED_PARTNER_TARIFF);
   await applyTariff(db, CAPITAL_PARTNER_TARIFF);
   await applyTariff(db, TECNINHO_PARTNER_TARIFF);
+  await applyTariff(db, DEDA_PARTNER_TARIFF);
 }
 
 async function applyTariff(db: SqlDatabase, rule: { migration: string; name: string; effectiveFrom: string; feeBps: number; fixedFeeCents: number; accountCreatedBefore: string; allSales?: boolean }) {

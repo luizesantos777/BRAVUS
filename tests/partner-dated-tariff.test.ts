@@ -120,3 +120,26 @@ for (const driver of ['sqlite', 'libsql'] as const) test(driver + ': Capital rec
   assert.deepEqual(await store.sql.prepare('SELECT * FROM audit_events ORDER BY id').all(),audit);
   } finally {await disposeTestStore(store,dir);}
 });
+
+
+for(const driver of ['sqlite','libsql'] as const)test(driver+': DEDA recebe 20% + R$ 3 em todo o histórico, preservando aprovações e pagamentos',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'bravus-deda-')),path=join(dir,'portal.sqlite');
+ const store=await (driver==='sqlite'?PortalStore.open(path):PortalStore.open(libsqlDatabase(createClient({url:'file:'+path,intMode:'number'}))));
+ try {
+  const deda=await store.createPartner('DEDA'),other=await store.createPartner('DEDA outro');
+  await store.saveProfile({id:deda.id},{name:'DEDA',email:'',phone:'',pixType:'email',pixKey:'deda@example.test',pixOwner:'DEDA'});
+  for(const date of ['2026-11-01',businessToday()])await store.recordSales({id:deda.id},input(date),'deda_'+date);
+  for(const sale of await store.sales({id:deda.id}))await store.reviewSale(sale.id,{status:'approved',note:'Aprovação original'});
+  await store.recordManualPayout({attendantId:deda.id,amount:'10',note:'PIX já pago'},'fixture_deda_paid_0123456789');
+  await store.recordSales({id:other.id},input(businessToday()),'fixture_deda_other_0123456789');
+  const before=await store.sql.prepare('SELECT * FROM sales ORDER BY id').all(),paid=await store.payouts({id:deda.id});
+  const {applyRequestedPartnerTariff}=await import('../server/partner-tariff-migration.ts');
+  await store.sql.transaction(db=>applyRequestedPartnerTariff(db));
+  const after=await store.sql.prepare('SELECT * FROM sales ORDER BY id').all();
+  assert.deepEqual(after.map(s=>({...s})),before.map(s=>s.attendant_id===deda.id?{...s,fee_cents:2300,attendant_fee_cents:2300}: {...s}));
+  assert.deepEqual(await store.payouts({id:deda.id}),paid);
+  assert.equal((await store.portal({id:deda.id},'all')).finance.availableCents,14400);
+  assert.deepEqual((await store.profile({id:deda.id})).partnerFeeRules,[{effectiveFrom:'0001-01-01',feeBps:2000,fixedFeeCents:300}]);
+  const audit=await store.sql.prepare('SELECT count(*) AS n FROM audit_events').get();await store.sql.transaction(db=>applyRequestedPartnerTariff(db));assert.deepEqual(await store.sql.prepare('SELECT count(*) AS n FROM audit_events').get(),audit);
+ } finally {await disposeTestStore(store,dir);}
+});

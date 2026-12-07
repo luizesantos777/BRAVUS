@@ -262,10 +262,10 @@ function checkoutFee(amountCents, checkout) {
   if (checkout.maxAmountCents != null && amountCents > checkout.maxAmountCents) throw new Error(`${checkout.name}: valor m\xE1ximo de ${money(checkout.maxAmountCents)} por venda.`);
   return checkoutTariffFee(amountCents, checkout);
 }
-function checkoutTariffFee(amountCents, checkout, verifiedProvider) {
+function checkoutTariffFee(amountCents, checkout, verifiedProvider, hasIndividualTariff = false) {
   const configured = checkout.higherTier && amountCents > checkout.higherTier.aboveAmountCents ? checkout.higherTier : checkout;
   const usesBeehive = verifiedProvider === "beehive" || verifiedProvider === "beehive_card";
-  const tariff = usesBeehive && configured.feeBps !== 1700 ? BEEHIVE_SALE_TARIFF : configured;
+  const tariff = usesBeehive && !hasIndividualTariff && configured.feeBps !== 1700 ? BEEHIVE_SALE_TARIFF : configured;
   return Math.floor((amountCents * tariff.feeBps + 5e3) / 1e4) + tariff.fixedFeeCents;
 }
 var MANUAL_PIX_TARIFF = { feeBps: 699, fixedFeeCents: 169, minAmountCents: 500, higherTier: null, maxAmountCents: null };
@@ -392,11 +392,9 @@ var demoCheckouts = [{ id: "main", name: "Checkout principal", ...CHECKOUT_PIX_T
 // src/partner-business.ts
 var PARTNER_PROVIDER_FEE_BPS = 300;
 var PARTNER_PROVIDER_FIXED_FEE_CENTS = 100;
-var LEGACY_PARTNER_PROVIDER_FEE_BPS = 599;
-var LEGACY_PARTNER_PROVIDER_FIXED_FEE_CENTS = 199;
 function partnerGatewayCost(amountCents, profile) {
   if (!Number.isSafeInteger(amountCents) || amountCents <= 0 || amountCents > MAX_CONFIRMED_CHECKOUT_CENTS) throw new Error("Valor inv\xE1lido para calcular o custo do gateway.");
-  const current = profile?.basisPoints === LEGACY_PARTNER_PROVIDER_FEE_BPS && profile.fixedCents === LEGACY_PARTNER_PROVIDER_FIXED_FEE_CENTS ? { ...profile, basisPoints: PARTNER_PROVIDER_FEE_BPS, fixedCents: PARTNER_PROVIDER_FIXED_FEE_CENTS } : profile;
+  const current = profile;
   const basisPoints = current?.basisPoints ?? PARTNER_PROVIDER_FEE_BPS;
   const fixedCents = current?.fixedCents ?? PARTNER_PROVIDER_FIXED_FEE_CENTS;
   const rounding = current?.rounding ?? "nearest";
@@ -1237,7 +1235,7 @@ var PortalStore = class _PortalStore {
     const { profile, batchId, date, time, checkout, amountCents, feeCents, note, receipt, createdAt, approved } = sale;
     const receiptId = randomUUID2(), id = randomUUID2();
     await this.sql.prepare("INSERT INTO receipts VALUES (?, ?, ?, ?, ?)").run(receiptId, profile.id, receipt.name, receipt.mime, receipt.bytes);
-    await this.sql.prepare("INSERT INTO sales (id, attendant_id, batch_id, date, time, checkout_id, checkout_name, amount_cents, fee_cents, commission_bps, goal_cents, note, receipt_id, created_at, status, review_note, reviewed_at, commission_mode, attendant_fee_cents, gateway_cost_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'gross-share-less-fees', ?, ?)").run(id, profile.id, batchId, date, time, checkout.id, checkout.name, amountCents, feeCents, profile.commissionBps, 0, note, receiptId, createdAt, approved ? "approved" : "pending", approved ? approvalNote : "", approved ? createdAt : null, allocatedSaleFee(feeCents, profile.accountKind), profile.accountKind === "partner" ? partnerGatewayCost(amountCents, this.gatewayConfig?.active.cost) : null);
+    await this.sql.prepare("INSERT INTO sales (id, attendant_id, batch_id, date, time, checkout_id, checkout_name, amount_cents, fee_cents, commission_bps, goal_cents, note, receipt_id, created_at, status, review_note, reviewed_at, commission_mode, attendant_fee_cents, gateway_cost_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'gross-share-less-fees', ?, ?)").run(id, profile.id, batchId, date, time, checkout.id, checkout.name, amountCents, feeCents, profile.commissionBps, 0, note, receiptId, createdAt, approved ? "approved" : "pending", approved ? approvalNote : "", approved ? createdAt : null, allocatedSaleFee(feeCents, profile.accountKind), profile.accountKind === "partner" ? sale.gatewayCostCents ?? partnerGatewayCost(amountCents, this.gatewayConfig?.active.cost) : null);
     return id;
   }
   async recordCheckoutSale(sale, requestedCheckoutId = "") {
@@ -1276,11 +1274,12 @@ var PortalStore = class _PortalStore {
       const checkouts = accountCheckouts(await store.checkoutsFor(auth), profile.accountKind, profile.partnerFeeRules, sale.date);
       const checkout = profile.accountKind === "partner" || checkouts.length === 1 && isExclusiveCheckout(checkouts[0].id) ? checkouts[0] : requestedCheckoutId ? checkouts.find((item) => item.id === requestedCheckoutId) : checkouts.find((item) => item.id === (sale.provider === "buckpay" ? "buckpay" : "main"));
       if (!checkout) throw new PortalError(503, "Tarifa do checkout indispon\xEDvel.");
-      const feeCents = checkoutTariffFee(sale.amountCents, checkout, sale.provider);
+      const hasIndividualTariff = Boolean(partnerTariffAt(profile.partnerFeeRules, sale.date).effectiveFrom);
+      const feeCents = checkoutTariffFee(sale.amountCents, checkout, sale.provider, hasIndividualTariff);
       const receipt = store.receiptInput(sale.receipt);
       const batchId = randomUUID2(), createdAt = (/* @__PURE__ */ new Date()).toISOString();
       await store.sql.prepare("INSERT INTO batches VALUES (?, ?, ?, ?)").run(batchId, profile.id, requestKey, payloadHash);
-      const saleId = await store.insertRecordedSale({ profile, batchId, date: sale.date, time: sale.time, checkout, amountCents: sale.amountCents, feeCents, note: `Pagamento do checkout ${sale.orderId}.`, receipt, createdAt, approved: true });
+      const saleId = await store.insertRecordedSale({ profile, batchId, date: sale.date, time: sale.time, checkout, amountCents: sale.amountCents, feeCents, note: `Pagamento do checkout ${sale.orderId}.`, receipt, createdAt, approved: true, gatewayCostCents: sale.gatewayCostCents ?? partnerGatewayCost(sale.amountCents, store.gatewayConfig?.providers.find((p) => p.id === (sale.provider === "beehive_card" ? "beehive" : sale.provider))?.cost) });
       const actor = { id: "checkout-sites", name: "Checkout Lucro Certo Pay" };
       await store.audit(actor, "sales.submitted", batchId, profile.name, null, { count: 1, amountCents: sale.amountCents, date: sale.date });
       await store.audit(actor, "sale.approved", saleId, profile.name, null, { status: "approved", note: approvalNote, orderId: sale.orderId, provider: sale.provider });
@@ -1585,14 +1584,15 @@ function parseCheckoutSaleProof(value) {
 }
 function parseVerifiedCheckoutSale(value, expectedOrderId) {
   if (!value || typeof value !== "object") return null;
-  const { orderId, accountId, amountCents, provider, date, time, receipt } = value;
+  const { orderId, accountId, amountCents, provider, date, time, receipt, gatewayCostCents } = value;
   if (orderId !== expectedOrderId || accountId !== void 0 && (typeof accountId !== "string" || !uuidV4.test(accountId))) return null;
   if (typeof amountCents !== "number" || !Number.isSafeInteger(amountCents) || amountCents <= 0 || amountCents > MAX_CONFIRMED_CHECKOUT_CENTS) return null;
   if (typeof provider !== "string" || !/^[a-z0-9_]{1,40}$/.test(provider) || typeof date !== "string" || !validDate(date) || date > businessToday()) return null;
+  if (gatewayCostCents !== void 0 && (!Number.isSafeInteger(gatewayCostCents) || Number(gatewayCostCents) < 0)) return null;
   if (typeof time !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time) || !receipt || typeof receipt !== "object") return null;
   const { name, mime, base64 } = receipt;
   if (typeof name !== "string" || mime !== "application/pdf" || typeof base64 !== "string") return null;
-  return { orderId, accountId, amountCents, provider, date, time, receipt: { name, mime, base64 } };
+  return { orderId, accountId, amountCents, provider, ...gatewayCostCents === void 0 ? {} : { gatewayCostCents: Number(gatewayCostCents) }, date, time, receipt: { name, mime, base64 } };
 }
 async function verifyCheckoutSale(claim) {
   let definitiveMisses = 0;

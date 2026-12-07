@@ -15,6 +15,7 @@ export type VerifiedCheckoutSale = {
   accountId?: string;
   amountCents: number;
   provider: string;
+  gatewayCostCents?: number;
   date: string;
   time: string;
   receipt: ReceiptInput;
@@ -30,14 +31,15 @@ export function parseCheckoutSaleProof(value: unknown): CheckoutSaleProof | null
 
 export function parseVerifiedCheckoutSale(value: unknown, expectedOrderId: string): VerifiedCheckoutSale | null {
   if (!value || typeof value !== 'object') return null;
-  const { orderId, accountId, amountCents, provider, date, time, receipt } = value as Record<string, unknown>;
+  const { orderId, accountId, amountCents, provider, date, time, receipt, gatewayCostCents } = value as Record<string, unknown>;
   if (orderId !== expectedOrderId || accountId !== undefined && (typeof accountId !== 'string' || !uuidV4.test(accountId))) return null;
   if (typeof amountCents !== 'number' || !Number.isSafeInteger(amountCents) || amountCents <= 0 || amountCents > MAX_CONFIRMED_CHECKOUT_CENTS) return null;
   if (typeof provider !== 'string' || !/^[a-z0-9_]{1,40}$/.test(provider) || typeof date !== 'string' || !validDate(date) || date > businessToday()) return null;
+  if (gatewayCostCents !== undefined && (!Number.isSafeInteger(gatewayCostCents) || Number(gatewayCostCents) < 0)) return null;
   if (typeof time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time) || !receipt || typeof receipt !== 'object') return null;
   const { name, mime, base64 } = receipt as Record<string, unknown>;
   if (typeof name !== 'string' || mime !== 'application/pdf' || typeof base64 !== 'string') return null;
-  return { orderId, accountId, amountCents, provider, date, time, receipt: { name, mime, base64 } };
+  return { orderId, accountId, amountCents, provider, ...(gatewayCostCents === undefined ? {} : { gatewayCostCents: Number(gatewayCostCents) }), date, time, receipt: { name, mime, base64 } };
 }
 
 /**

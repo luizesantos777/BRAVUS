@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { pdfReceiptBytes } from './pdf-fixture.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once } from 'node:events';
@@ -24,7 +26,7 @@ const privateSales = async (store: PortalStore, id: string) => (await store.admi
 
 test('3% + R$ 1,00 é um custo por transação; vendas pequenas podem ter margem negativa', () => {
   for (const [amount, expected] of [[10000, 400], [21900, 757], [50000, 1600], [300000, 9100], [500, 115], [5, 100]]) assert.equal(partnerGatewayCost(amount), expected);
-  assert.equal(partnerGatewayCost(10000, { basisPoints: 599, fixedCents: 199, rounding: 'nearest' }), 400);
+  assert.equal(partnerGatewayCost(10000, { basisPoints: 599, fixedCents: 199, rounding: 'nearest' }), 798);
   assert.equal(partnerGatewayCost(10000, { basisPoints: 700, fixedCents: 200, rounding: 'nearest' }), 900);
   for (const amount of [0, -1, 1.1, NaN, Infinity]) assert.throws(() => partnerGatewayCost(amount));
   const five = calculatePartnerBusiness(Array.from({ length: 5 }, () => ({ amountCents: 10000, feeCents: 1200, status: 'approved' as const, date: today })), 'all', today);
@@ -142,4 +144,16 @@ test('backups preservam custo salvo e aceitam arquivos antigos sem a coluna de c
     assert.equal((await readAudit(old, new URLSearchParams({ action: 'partner.gateway_cost_recorded' }))).total, 1);
     assert.equal((await old.sales({ id: account.id }))[0].feeCents, 1400);
   } finally { source.close();full.close();await disposeTestStore(old, directory); }
+});
+
+
+test('importação Beehive conserva o custo confirmado do pedido, inclusive zero', async () => {
+ const store=await PortalStore.open(':memory:');try {
+  const partner=await store.createPartner('Custo Beehive');
+  for(const cost of [798,0]) {
+   await store.recordCheckoutSale({orderId:randomUUID(),accountId:partner.id,amountCents:10000,provider:'beehive',gatewayCostCents:cost,date:businessToday(),time:'12:00',receipt:{name:'confirmado.pdf',mime:'application/pdf',base64:pdfReceiptBytes().toString('base64')}});
+  }
+  const sales=await store.sql.prepare('SELECT gateway_cost_cents FROM sales ORDER BY gateway_cost_cents').all();
+  assert.deepEqual(sales.map(s=>Number(s.gateway_cost_cents)),[0,798]);
+ } finally {store.close();}
 });

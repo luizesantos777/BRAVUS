@@ -709,6 +709,7 @@ var PortalStore = class _PortalStore {
       if (!profileColumns.has("account_kind")) await store.sql.exec("ALTER TABLE attendants ADD COLUMN account_kind TEXT NOT NULL DEFAULT 'attendant' CHECK(account_kind IN ('attendant','partner'))");
       if (!profileColumns.has("photo_url")) await store.sql.exec("ALTER TABLE attendants ADD COLUMN photo_url TEXT NOT NULL DEFAULT ''");
       if (!profileColumns.has("sale_alert_template")) await store.sql.exec("ALTER TABLE attendants ADD COLUMN sale_alert_template TEXT NOT NULL DEFAULT '\u2705 Venda de {valor} lan\xE7ada com sucesso!'");
+      if (!profileColumns.has("checkout_domain_extension")) await store.sql.exec("ALTER TABLE attendants ADD COLUMN checkout_domain_extension TEXT CHECK(checkout_domain_extension IS NULL OR checkout_domain_extension = 'atlas')");
       if (!profileColumns.has("checkout_domain")) await store.sql.exec("ALTER TABLE attendants ADD COLUMN checkout_domain TEXT CHECK(checkout_domain IS NULL OR checkout_domain IN ('bravus','biotwo','raizbruta'))");
       if (!profileColumns.has("gateway_provider")) await store.sql.exec("ALTER TABLE attendants ADD COLUMN gateway_provider TEXT CHECK(gateway_provider IS NULL OR gateway_provider IN ('gestao','poseidon','beehive'))");
       await store.sql.exec("CREATE TABLE IF NOT EXISTS push_subscriptions (endpoint_hash TEXT PRIMARY KEY, attendant_id TEXT NOT NULL REFERENCES attendants(id), subscription TEXT NOT NULL)");
@@ -869,7 +870,7 @@ var PortalStore = class _PortalStore {
   }
   async adminDashboard() {
     return this.sql.transaction(async (db) => {
-      const rows2 = await db.prepare(`SELECT id, name, account_kind AS accountKind, checkout_domain AS checkoutDomain, gateway_provider AS gatewayProvider, partner_fee_rules AS partnerFeeRules, active, pix_type AS pixType, pix_key AS pixKey, pix_owner AS pixOwner, commission_bps AS commissionBps, created_at AS createdAt, active = 0 AND NOT (${accountHistorySql}) AS canDelete FROM attendants a ORDER BY created_at DESC`).all();
+      const rows2 = await db.prepare(`SELECT id, name, account_kind AS accountKind, COALESCE(checkout_domain_extension,checkout_domain) AS checkoutDomain, gateway_provider AS gatewayProvider, partner_fee_rules AS partnerFeeRules, active, pix_type AS pixType, pix_key AS pixKey, pix_owner AS pixOwner, commission_bps AS commissionBps, created_at AS createdAt, active = 0 AND NOT (${accountHistorySql}) AS canDelete FROM attendants a ORDER BY created_at DESC`).all();
       const sales = await db.prepare("SELECT attendant_id AS attendantId, date, status, amount_cents AS amountCents, fee_cents AS feeCents, gateway_cost_cents AS gatewayCostCents, attendant_fee_cents AS attendantFeeCents, commission_bps AS commissionBps, commission_mode AS commissionMode FROM sales").all();
       const payouts = await db.prepare(`SELECT p.id, p.attendant_id AS attendantId, a.name AS attendantName, p.amount_cents AS amountCents, p.withdrawal_fee_cents AS withdrawalFeeCents, p.gateway_fee_cents AS gatewayFeeCents, p.status, p.requested_at AS requestedAt, p.paid_at AS paidAt, p.note, p.pix_type AS pixType, p.pix_key AS pixKey, p.pix_owner AS pixOwner FROM payouts p JOIN attendants a ON a.id = p.attendant_id ORDER BY p.requested_at DESC`).all();
       const costs = await db.prepare("SELECT c.attendant_id AS attendantId, a.name AS attendantName, c.date, c.ads_cents AS adsCents, c.withdrawal_fee_cents AS withdrawalFeeCents FROM costs c JOIN attendants a ON a.id = c.attendant_id ORDER BY c.date DESC, a.name").all();
@@ -1102,20 +1103,20 @@ var PortalStore = class _PortalStore {
   async adminSetRouting(id, input, actor = systemActor) {
     const data = this.adminFields(input);
     return this.withTransaction(async (store) => {
-      const current = await store.sql.prepare("SELECT id, name, account_kind AS accountKind, checkout_domain AS checkoutDomain, gateway_provider AS gatewayProvider FROM attendants WHERE id = ?").get(id);
+      const current = await store.sql.prepare("SELECT id, name, account_kind AS accountKind, COALESCE(checkout_domain_extension,checkout_domain) AS checkoutDomain, gateway_provider AS gatewayProvider FROM attendants WHERE id = ?").get(id);
       if (!current) throw new PortalError(404, "Atendente n\xE3o encontrado.");
-      const checkoutDomain = data.checkoutDomain === "bravus" || data.checkoutDomain === "biotwo" || data.checkoutDomain === "raizbruta" ? data.checkoutDomain : invalid("Escolha um checkout v\xE1lido.");
+      const checkoutDomain = data.checkoutDomain === "bravus" || data.checkoutDomain === "biotwo" || data.checkoutDomain === "raizbruta" || data.checkoutDomain === "atlas" ? data.checkoutDomain : invalid("Escolha um checkout v\xE1lido.");
       const selectedGateway = data.gatewayProvider;
       const gatewayProvider = selectedGateway === "" || selectedGateway === null ? null : isGatewayProviderId(selectedGateway) ? selectedGateway : invalid("Escolha uma gateway v\xE1lida ou use a gateway global.");
-      const previousDomain = current.checkoutDomain === "bravus" || current.checkoutDomain === "biotwo" || current.checkoutDomain === "raizbruta" ? current.checkoutDomain : defaultCheckoutDomain(current.accountKind);
+      const previousDomain = current.checkoutDomain === "bravus" || current.checkoutDomain === "biotwo" || current.checkoutDomain === "raizbruta" || current.checkoutDomain === "atlas" ? current.checkoutDomain : defaultCheckoutDomain(current.accountKind);
       const before = {
         checkoutDomain: previousDomain,
         gatewayProvider: isGatewayProviderId(current.gatewayProvider) ? current.gatewayProvider : null
       };
       const after = { checkoutDomain, gatewayProvider };
-      const update = await store.sql.prepare("UPDATE attendants SET checkout_domain = ?, gateway_provider = ? WHERE id = ?").run(checkoutDomain, gatewayProvider, id);
+      const update = await store.sql.prepare("UPDATE attendants SET checkout_domain = ?, checkout_domain_extension = ?, gateway_provider = ? WHERE id = ?").run(checkoutDomain === "atlas" ? null : checkoutDomain, checkoutDomain === "atlas" ? "atlas" : null, gatewayProvider, id);
       if (update.changes !== 1) throw new PortalError(409, "N\xE3o foi poss\xEDvel atualizar o checkout e a gateway desta conta.");
-      const saved = await store.sql.prepare("SELECT checkout_domain AS checkoutDomain, gateway_provider AS gatewayProvider FROM attendants WHERE id = ?").get(id);
+      const saved = await store.sql.prepare("SELECT COALESCE(checkout_domain_extension,checkout_domain) AS checkoutDomain, gateway_provider AS gatewayProvider FROM attendants WHERE id = ?").get(id);
       if (saved?.checkoutDomain !== checkoutDomain || saved.gatewayProvider !== gatewayProvider) {
         throw new PortalError(500, "A gateway selecionada n\xE3o foi persistida. Tente novamente.");
       }
@@ -1179,17 +1180,17 @@ var PortalStore = class _PortalStore {
     return { id: String(row.id) };
   }
   async profile(auth) {
-    const row = await this.sql.prepare("SELECT id, name, account_kind, checkout_domain, gateway_provider, partner_fee_rules, email, phone, pix_type, pix_key, pix_owner, commission_bps, photo_url, sale_alert_template FROM attendants WHERE id = ?").get(auth.id);
+    const row = await this.sql.prepare("SELECT id, name, account_kind, COALESCE(checkout_domain_extension,checkout_domain) AS checkout_domain, gateway_provider, partner_fee_rules, email, phone, pix_type, pix_key, pix_owner, commission_bps, photo_url, sale_alert_template FROM attendants WHERE id = ?").get(auth.id);
     if (!row) throw new PortalError(401, "Atendente n\xE3o encontrado pelo token informado.");
     return { id: row.id, name: row.name, accountKind: row.account_kind, checkoutDomain: row.checkout_domain ?? defaultCheckoutDomain(row.account_kind), gatewayProvider: row.gateway_provider, partnerFeeRules: JSON.parse(row.partner_fee_rules), email: row.email, phone: row.phone, pixType: row.pix_type, pixKey: row.pix_key, pixOwner: row.pix_owner, commissionBps: row.commission_bps, photoUrl: row.photo_url, saleAlertTemplate: row.sale_alert_template || DEFAULT_SALE_ALERT };
   }
   async checkoutAttendant(id) {
-    const row = await this.sql.prepare("SELECT name, account_kind, checkout_domain, gateway_provider FROM attendants WHERE id = ? AND active = 1").get(id);
+    const row = await this.sql.prepare("SELECT name, account_kind, COALESCE(checkout_domain_extension,checkout_domain) AS checkout_domain, gateway_provider FROM attendants WHERE id = ? AND active = 1").get(id);
     if (!row) return null;
     return {
       name: String(row.name),
       kind: row.account_kind === "partner" ? "partner" : "attendant",
-      checkoutDomain: row.checkout_domain === "bravus" || row.checkout_domain === "biotwo" || row.checkout_domain === "raizbruta" ? row.checkout_domain : defaultCheckoutDomain(row.account_kind === "partner" ? "partner" : "attendant"),
+      checkoutDomain: row.checkout_domain === "bravus" || row.checkout_domain === "biotwo" || row.checkout_domain === "raizbruta" || row.checkout_domain === "atlas" ? row.checkout_domain : defaultCheckoutDomain(row.account_kind === "partner" ? "partner" : "attendant"),
       gatewayProvider: isGatewayProviderId(row.gateway_provider) ? row.gateway_provider : null
     };
   }
@@ -2195,7 +2196,7 @@ async function importArchive(db, archive) {
       const table = archive.tables.find((item) => item.name === name);
       if (!table) continue;
       const expected = (await connection.prepare(`PRAGMA table_info(${name})`).all()).map((column) => String(column.name));
-      const optional = name === "attendants" ? ["account_kind", "partner_fee_rules", "checkout_domain", "gateway_provider"] : name === "costs" ? ["partner_ads_cents"] : name === "sales" ? ["gateway_cost_cents"] : [];
+      const optional = name === "attendants" ? ["account_kind", "partner_fee_rules", "checkout_domain", "checkout_domain_extension", "gateway_provider"] : name === "costs" ? ["partner_ads_cents"] : name === "sales" ? ["gateway_cost_cents"] : [];
       const required = Array.isArray(table.columns) ? expected.filter((column) => !optional.includes(column) || table.columns.includes(column)) : expected;
       if (!Array.isArray(table.columns) || table.columns.length !== required.length || new Set(table.columns).size !== required.length || table.columns.some((column) => !required.includes(column)) || !Array.isArray(table.rows)) throw new Error("Invalid backup columns");
       const statement = connection.prepare(`INSERT INTO ${name} (${table.columns.map((column) => '"' + column + '"').join(",")}) VALUES (${table.columns.map(() => "?").join(",")})`);

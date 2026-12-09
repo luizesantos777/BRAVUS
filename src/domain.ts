@@ -1,7 +1,7 @@
 import type { PartnerBusinessSummary } from './partner-business.ts';
 export type Period = 'today' | 'yesterday' | 'week' | 'month' | 'all';
 export type AccountKind = 'attendant' | 'partner';
-export type CheckoutDomain = 'bravus' | 'biotwo' | 'raizbruta';
+export type CheckoutDomain = 'bravus' | 'biotwo' | 'raizbruta' | 'atlas';
 export type GatewayProviderId = 'gestao' | 'poseidon' | 'beehive';
 export const gatewayProviderIds: GatewayProviderId[] = ['gestao', 'poseidon', 'beehive'];
 export function isGatewayProviderId(value: unknown): value is GatewayProviderId { return typeof value === 'string' && gatewayProviderIds.some(provider => provider === value); }

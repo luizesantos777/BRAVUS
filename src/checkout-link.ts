@@ -4,10 +4,12 @@ import type { AccountKind, CheckoutDomain } from './domain.ts';
 export const CHECKOUT_ORIGIN = 'https://pagamento.bravuspix.shop';
 export const BIOTWO_CHECKOUT_ORIGIN = 'https://biotwoconfeccoes.online';
 export const RAIZBRUTA_CHECKOUT_ORIGIN = 'https://raizbruta.shop';
+export const ATLAS_CHECKOUT_ORIGIN = 'https://atlasuniformes.online';
 export const checkoutOrigins: Record<CheckoutDomain, string> = {
   bravus: CHECKOUT_ORIGIN,
   biotwo: BIOTWO_CHECKOUT_ORIGIN,
   raizbruta: RAIZBRUTA_CHECKOUT_ORIGIN,
+  atlas: ATLAS_CHECKOUT_ORIGIN,
 };
 
 /**

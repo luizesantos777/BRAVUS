@@ -4,7 +4,7 @@ import type { GatewayBank, GatewayWithdrawal, GatewayWithdrawalAccount, GatewayW
 import type { SqlDatabase, SqlRow } from './database.ts';
 import { PortalError } from './store.ts';
 
-const origin = 'https://api.conta.paybeehive.com.br/v1';
+const origin = 'https://api.paybeehive.com.br/v1';
 const quoteLifetime = 10 * 60_000;
 const confirmId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const maxCents = 2_147_483_647;

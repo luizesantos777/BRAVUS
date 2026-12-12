@@ -2461,7 +2461,7 @@ var GatewayConfigSync = class {
 
 // server/gateway-withdrawals.ts
 import { createHash as createHash5, randomUUID as randomUUID5 } from "node:crypto";
-var origin = "https://api.conta.paybeehive.com.br/v1";
+var origin = "https://api.paybeehive.com.br/v1";
 var quoteLifetime = 10 * 6e4;
 var confirmId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 var maxCents = 2147483647;

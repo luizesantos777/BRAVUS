@@ -67,7 +67,7 @@ test('saque Beehive exige acesso administrativo, confirma a tarifa e concilia um
   let submitted: { amount: number; externalRef: string; bankAccount: unknown } | undefined;
   let sends = 0;
   const transport: typeof fetch = async (url, init) => {
-    assert.equal(new URL(String(url)).origin, 'https://api.conta.paybeehive.com.br');
+    assert.equal(new URL(String(url)).origin, 'https://api.paybeehive.com.br');
     assert.equal(new Headers(init?.headers).get('Authorization'), 'Basic ' + Buffer.from('fixture-secret:x').toString('base64'));
     const path = new URL(String(url)).pathname;
     if (path === '/v1/company') return Response.json({ id: 1, defaultRecipient: { id: 2, document: { number: document } }, permissions });

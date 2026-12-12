@@ -686,7 +686,6 @@ var PortalStore = class _PortalStore {
         provider_id TEXT, UNIQUE (provider, provider_id)
       );
       CREATE INDEX IF NOT EXISTS gateway_withdrawals_status ON gateway_withdrawals(provider, status);
-      CREATE TABLE IF NOT EXISTS gateway_credentials (provider TEXT PRIMARY KEY, encrypted TEXT NOT NULL);
     `);
       await store.sql.exec(controlsSchema);
       const costColumns = new Set((await store.sql.prepare("PRAGMA table_info(costs)").all()).map((column) => column.name));
@@ -1635,9 +1634,9 @@ function parseVerifiedCheckoutSale(value, expectedOrderId) {
 }
 async function verifyCheckoutSale(claim) {
   let definitiveMisses = 0;
-  for (const origin2 of CHECKOUT_TRANSITION_ORIGINS) {
+  for (const origin of CHECKOUT_TRANSITION_ORIGINS) {
     try {
-      const response = await fetch(`${origin2}${CHECKOUT_VERIFIER_PATH}`, {
+      const response = await fetch(`${origin}${CHECKOUT_VERIFIER_PATH}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(claim),
@@ -1718,13 +1717,13 @@ function createPortalHandler(store, options = {}) {
     const url = new URL(request.url ?? "/", "http://localhost");
     try {
       if (url.pathname.startsWith("/api/")) {
-        const origin2 = request.headers.origin;
+        const origin = request.headers.origin;
         const forwardedProtocol = request.headers["x-forwarded-proto"];
         const protocol = forwardedProtocol === "https" ? "https" : "http";
-        const sameOrigin = origin2 === `${protocol}://${request.headers.host}`;
-        if (origin2 && !sameOrigin && !options.allowedOrigins?.includes(origin2)) throw new PortalError(403, "Origem n\xE3o permitida para este portal.");
-        if (origin2) {
-          response.setHeader("Access-Control-Allow-Origin", origin2);
+        const sameOrigin = origin === `${protocol}://${request.headers.host}`;
+        if (origin && !sameOrigin && !options.allowedOrigins?.includes(origin)) throw new PortalError(403, "Origem n\xE3o permitida para este portal.");
+        if (origin) {
+          response.setHeader("Access-Control-Allow-Origin", origin);
           response.setHeader("Vary", "Origin");
         }
         if (request.method === "OPTIONS") {
@@ -2463,9 +2462,8 @@ var GatewayConfigSync = class {
 };
 
 // server/gateway-withdrawals.ts
-import { createCipheriv, createDecipheriv, createHash as createHash5, randomBytes as randomBytes3, randomUUID as randomUUID5 } from "node:crypto";
-var origin = "https://api.paybeehive.com.br/v1";
-var legacyOrigin = "https://api.conta.paybeehive.com.br/v1";
+import { createHash as createHash5, randomUUID as randomUUID5 } from "node:crypto";
+var checkoutBeehiveUrl = "https://pagamento.bravuspix.shop/api/integrations/omega-beehive";
 var quoteLifetime = 10 * 6e4;
 var confirmId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 var maxCents = 2147483647;
@@ -2497,9 +2495,11 @@ function display(row) {
 }
 var BeehiveResponseError = class extends Error {
   httpStatus;
-  constructor(httpStatus) {
+  credentialsRotated;
+  constructor(httpStatus, credentialsRotated = false) {
     super("Beehive response error");
     this.httpStatus = httpStatus;
+    this.credentialsRotated = credentialsRotated;
   }
 };
 var GatewayWithdrawals = class {
@@ -2511,82 +2511,44 @@ var GatewayWithdrawals = class {
     this.env = env;
     this.transport = transport;
   }
-  credentialKey() {
-    const encoded = this.env.BEEHIVE_CREDENTIALS_KEY ?? "";
-    if (!/^[A-Za-z0-9_-]{43}$/.test(encoded))
-      throw new PortalError(503, "O cofre de credenciais da Beehive est\xE1 indispon\xEDvel.");
-    return Buffer.from(encoded, "base64url");
-  }
-  async access() {
-    const stored = await this.db.prepare("SELECT encrypted FROM gateway_credentials WHERE provider='beehive'").get();
-    if (stored) {
-      try {
-        const encrypted = Buffer.from(String(stored.encrypted), "base64url");
-        const decipher = createDecipheriv("aes-256-gcm", this.credentialKey(), encrypted.subarray(0, 12));
-        decipher.setAuthTag(encrypted.subarray(12, 28));
-        const data = Buffer.concat([decipher.update(encrypted.subarray(28)), decipher.final()]);
-        const { secret: secret2 } = JSON.parse(data.toString("utf8"));
-        if (typeof secret2 === "string" && secret2) return { origin, secret: secret2 };
-      } catch {
-        throw new PortalError(503, "N\xE3o foi poss\xEDvel abrir as credenciais da Beehive.");
-      }
-      throw new PortalError(503, "Credencial de saque da Beehive indispon\xEDvel.");
-    }
-    const secret = this.env.BEEHIVE_CASHOUT_SECRET;
-    if (!secret) throw new PortalError(503, "Credencial de saque da Beehive indispon\xEDvel.");
-    return { origin: legacyOrigin, secret };
-  }
   async saveBeehiveCredentials(input) {
-    const value = fields(input);
-    const publicKey = typeof value.publicKey === "string" ? value.publicKey.trim() : "";
-    const secret = typeof value.secretKey === "string" ? value.secretKey.trim() : "";
-    if (!/^[\x21-\x7e]{8,1024}$/.test(publicKey) || !/^[\x21-\x7e]{10,1024}$/.test(secret) || secret.startsWith("pk_") || secret.includes(":") || publicKey === secret)
-      throw new PortalError(400, "Informe as chaves p\xFAblica e secreta da Beehive.");
-    const key = this.credentialKey();
-    let company;
+    const { publicKey, secretKey } = fields(input);
     try {
-      company = fields(await this.request({ origin, secret }, "/company"));
+      const result = fields(await this.checkoutRequest({ action: "save", publicKey, secretKey }));
+      if (result.configured !== true) throw new Error("Checkout response not confirmed");
     } catch (error) {
-      if (error instanceof BeehiveResponseError && [401, 403].includes(error.httpStatus))
-        throw new PortalError(422, "A Beehive recusou a chave secreta. Confira a chave e as permiss\xF5es.");
-      throw new PortalError(503, "N\xE3o foi poss\xEDvel validar a chave na Beehive. Tente novamente.");
+      if (error instanceof BeehiveResponseError && error.httpStatus === 400)
+        throw new PortalError(400, "Informe as chaves p\xFAblica e secreta da Beehive.");
+      if (error instanceof BeehiveResponseError && error.httpStatus === 422)
+        throw new PortalError(422, "A Beehive n\xE3o confirmou a chave secreta ou a empresa. Confira a chave e as permiss\xF5es.");
+      throw new PortalError(503, "N\xE3o foi poss\xEDvel confirmar a atualiza\xE7\xE3o das chaves no Checkout.");
     }
-    if (!positive(company.id) || company.blocked === true || company.apiBlocked === true)
-      throw new PortalError(422, "A Beehive n\xE3o confirmou uma conta ativa para esta chave.");
-    const iv = randomBytes3(12);
-    const cipher = createCipheriv("aes-256-gcm", key, iv);
-    const ciphertext = Buffer.concat([cipher.update(JSON.stringify({ publicKey, secret }), "utf8"), cipher.final()]);
-    const encrypted = Buffer.concat([iv, cipher.getAuthTag(), ciphertext]).toString("base64url");
-    await this.db.prepare(`INSERT INTO gateway_credentials (provider, encrypted) VALUES ('beehive', ?)
-      ON CONFLICT(provider) DO UPDATE SET encrypted=excluded.encrypted`).run(encrypted);
     return { configured: true };
   }
-  async request(access, path, body) {
-    const response = await this.transport(access.origin + path, {
-      method: body === void 0 ? "GET" : "POST",
+  async checkoutRequest(body) {
+    const token = this.env.CHECKOUT_BEEHIVE_TOKEN ?? "";
+    if (token.length < 32) throw new PortalError(503, "A integra\xE7\xE3o da Beehive com o Checkout est\xE1 indispon\xEDvel.");
+    const response = await this.transport(checkoutBeehiveUrl, {
+      method: "POST",
       redirect: "error",
-      signal: AbortSignal.timeout(12e3),
-      headers: { Accept: "application/json", Authorization: "Basic " + Buffer.from(access.secret + ":x").toString("base64"), ...body === void 0 ? {} : { "Content-Type": "application/json" } },
-      body: body === void 0 ? void 0 : JSON.stringify(body)
+      signal: AbortSignal.timeout(42e3),
+      headers: { Accept: "application/json", Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify(body)
     });
     if (!response.ok) {
-      await response.body?.cancel();
-      throw new BeehiveResponseError(response.status);
+      const error = fields(await response.json().catch(() => null));
+      throw new BeehiveResponseError(response.status, response.status === 409 && error.code === "BEEHIVE_ROTATED");
     }
-    const result = await response.json();
-    if (fields(result).success === false || fields(result).error) throw Error("Inconsistent Beehive response");
-    return fields(result).data ?? result;
+    return response.json();
   }
-  async account(access) {
+  async account() {
     try {
-      const [companyValue, balanceValue] = await Promise.all([this.request(access, "/company"), this.request(access, "/balance/available")]);
-      const company = fields(companyValue), balance = fields(balanceValue), recipient = fields(company.defaultRecipient);
+      const view = fields(await this.checkoutRequest({ action: "account" }));
+      const company = fields(view.company), balance = fields(view.balance), recipient = fields(company.defaultRecipient);
       const document = digits(fields(recipient.document).number);
-      if (!positive(company.id) || !positive(recipient.id) || recipient.id !== balance.recipientId || !cents(balance.amount) || ![11, 14].includes(document.length)) throw Error("Unexpected account data");
+      if (!positive(company.id) || !positive(recipient.id) || recipient.id !== balance.recipientId || !cents(balance.amount) || ![11, 14].includes(document.length) || typeof view.revision !== "string" || !/^[a-f0-9]{64}$/.test(view.revision) || !Array.isArray(view.banks)) throw Error("Unexpected account data");
       const permission = fields(company.permissions);
-      const listed = await this.request(access, "/recipients/" + recipient.id + "/bank-accounts");
-      if (!Array.isArray(listed)) throw Error("Unexpected account list");
-      const banks = listed.map((bank) => validBank(bank, document)).filter((bank) => bank !== null);
+      const banks = view.banks.map((bank) => validBank(bank, document)).filter((bank) => bank !== null);
       let reason;
       if (company.blocked === true || company.apiBlocked === true || permission.transferEnabled !== true || permission.transferWithSecretEnabled !== true)
         reason = "A Beehive n\xE3o liberou saques com a chave da API desta conta.";
@@ -2594,6 +2556,7 @@ var GatewayWithdrawals = class {
         reason = "A Beehive n\xE3o retornou uma tarifa fixa e um limite confirmados.";
       else if (!banks.length) reason = "A Beehive n\xE3o retornou uma conta banc\xE1ria ativa de mesma titularidade.";
       return {
+        revision: view.revision,
         companyId: company.id,
         recipientId: recipient.id,
         balanceCents: balance.amount,
@@ -2608,7 +2571,7 @@ var GatewayWithdrawals = class {
   }
   async beehiveView() {
     try {
-      const a = await this.account(await this.access());
+      const a = await this.account();
       return { balanceCents: a.balanceCents, available: !a.reason, reason: a.reason, banks: a.banks.map((bank) => bank.summary) };
     } catch (cause) {
       return { balanceCents: null, available: false, banks: [], reason: cause.message };
@@ -2625,14 +2588,13 @@ var GatewayWithdrawals = class {
     }, history: history.map(display) };
   }
   async eligible(amount, bankId) {
-    const access = await this.access();
-    const a = await this.account(access);
+    const a = await this.account();
     if (a.reason) throw new PortalError(409, a.reason);
     const bank = a.banks.find((option) => option.summary.id === bankId);
     if (!bank) throw new PortalError(409, "Selecione uma conta banc\xE1ria ativa da empresa.");
     if (amount > a.maxAmount || amount + a.feeCents > a.balanceCents) throw new PortalError(400, "O valor com a taxa excede o saldo ou o limite do saque.");
-    const fingerprint = createHash5("sha256").update(JSON.stringify([a.companyId, a.recipientId, bank.payload])).digest("hex");
-    return { a, bank, fingerprint, access };
+    const fingerprint = createHash5("sha256").update(JSON.stringify([a.revision, a.companyId, a.recipientId, bank.payload])).digest("hex");
+    return { a, bank, fingerprint };
   }
   async quote(input) {
     const value = fields(input);
@@ -2672,7 +2634,7 @@ var GatewayWithdrawals = class {
     if (accepted.status !== "draft") return accepted;
     if (accepted.provider !== "beehive") throw new PortalError(409, "Saque indispon\xEDvel para este gateway.");
     if (Date.now() - Date.parse(accepted.createdAt) > quoteLifetime) throw new PortalError(409, "A pr\xE9via expirou. Confira novamente o valor e o destino.");
-    const { a, bank, fingerprint, access } = await this.eligible(accepted.amountCents, accepted.bank.id);
+    const { a, bank, fingerprint } = await this.eligible(accepted.amountCents, accepted.bank.id);
     if (a.feeCents !== accepted.feeCents || fingerprint !== row.destination_hash)
       throw new PortalError(409, "A taxa ou a conta mudou. Gere uma nova pr\xE9via.");
     const claimed = await this.db.prepare(`UPDATE gateway_withdrawals SET status='sending'
@@ -2684,14 +2646,17 @@ var GatewayWithdrawals = class {
       throw new PortalError(409, "Aguarde a confirma\xE7\xE3o do saque anterior antes de solicitar outro.");
     }
     try {
-      const value = await this.request(access, "/transfers", {
-        amount: accepted.amountCents,
-        recipientId: a.recipientId,
-        externalRef: id,
-        bankAccount: bank.payload
+      const value = await this.checkoutRequest({
+        action: "transfer",
+        revision: a.revision,
+        transfer: { amount: accepted.amountCents, recipientId: a.recipientId, externalRef: id, bankAccount: bank.payload }
       });
       await this.copyResult(id, accepted.amountCents, value);
     } catch (error) {
+      if (error instanceof BeehiveResponseError && error.credentialsRotated) {
+        await this.db.prepare("UPDATE gateway_withdrawals SET status='draft' WHERE id=? AND status='sending'").run(id);
+        throw new PortalError(409, "As chaves da Beehive mudaram. Gere uma nova pr\xE9via.");
+      }
       const refused = error instanceof BeehiveResponseError && [400, 401, 403, 422].includes(error.httpStatus);
       await this.db.prepare("UPDATE gateway_withdrawals SET status=? WHERE id=? AND status='sending'").run(refused ? "failed" : "unknown", id);
     }
@@ -2704,7 +2669,7 @@ var GatewayWithdrawals = class {
     if (typeof providerId !== "string" || !/^[1-9]\d{0,15}$/.test(providerId))
       throw new PortalError(400, "Informe o identificador da transfer\xEAncia na Beehive.");
     try {
-      const result = await this.request(await this.access(), "/transfers/" + providerId);
+      const result = await this.checkoutRequest({ action: "transferStatus", id: providerId });
       await this.copyResult(id, current.amountCents, result, providerId);
       return display(await this.row(id));
     } catch {

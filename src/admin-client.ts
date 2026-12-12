@@ -40,7 +40,7 @@ export class AdminClient {
   createBackup() { return this.request<BackupRecord>('/backups', 'POST', undefined, 120_000); }
   gatewayWithdrawals() { return this.request<GatewayWithdrawalsView>('/gateway-withdrawals', 'GET', undefined, 45_000); }
   saveBeehiveCredentials(publicKey: string, secretKey: string) {
-    return this.request<{ configured: true }>('/gateway-withdrawals/beehive-credentials', 'POST', { publicKey, secretKey });
+    return this.request<{ configured: true }>('/gateway-withdrawals/beehive-credentials', 'POST', { publicKey, secretKey }, 45_000);
   }
   quoteGatewayWithdrawal(provider: GatewayWithdrawalProvider, amount: string, bankId: string) {
     return this.request<GatewayWithdrawal>('/gateway-withdrawals', 'POST', { provider, amount, bankId }, 45_000);

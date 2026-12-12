@@ -27,6 +27,7 @@ import { GatewayWithdrawals } from '../server/gateway-withdrawals.ts';
 const tokenA = 'fixture_attendant_a_012345678901234567890';
 const tokenB = 'fixture_attendant_b_012345678901234567890';
 const adminKey = 'fixture_admin_012345678901234567890123456789';
+const beehiveBridgeToken = 'fixture_checkout_beehive_0123456789012345';
 const image = { name: 'comprovante.png', mime: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9XcAAAAASUVORK5CYII=' };
 const batch = () => ({ date: businessToday(), sales: [{ amount: '300,00', checkoutId: 'main', time: '12:30', note: 'Venda de teste', receipt: { ...image } }] });
 // Only historical-reservation regression scenarios use this seed helper. The public
@@ -48,8 +49,7 @@ async function fixture(t: TestContext, { defaultCheckoutRates = false, approveSa
     return { statusCode: 201, body: '', headers: {} };
   });
   const gatewayWithdrawals = withdrawalTransport && new GatewayWithdrawals(store.sql, {
-    BEEHIVE_CASHOUT_SECRET: 'fixture-secret',
-    BEEHIVE_CREDENTIALS_KEY: Buffer.alloc(32, 11).toString('base64url'),
+    CHECKOUT_BEEHIVE_TOKEN: beehiveBridgeToken,
   }, withdrawalTransport);
   const server = createPortalServer(store, { allowedOrigins: ['https://portal.example'], adminKey, push, verifyCheckoutSale, gatewayWithdrawals, manualSalesEnabled: true });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -69,28 +69,38 @@ test('saque Beehive exige acesso administrativo, confirma a tarifa e concilia um
   const permissions = { transferEnabled: true, transferWithSecretEnabled: false, transferPriceCents: 999, transferPricePercent: 0, maxTransferAmount: 50000 };
   let submitted: { amount: number; externalRef: string; bankAccount: unknown } | undefined;
   let sends = 0;
-  let migrated = false;
+  let revision = 'a'.repeat(64);
+  let rotateBeforeTransfer = false;
+  let savedPair;
   const newPair = { publicKey: 'pk_fixture_public', secretKey: 'sk_fixture_secret' };
   const transport: typeof fetch = async (url, init) => {
-    const { origin, pathname: path } = new URL(String(url));
-    const authorization = new Headers(init?.headers).get('Authorization');
-    if (origin === 'https://api.paybeehive.com.br') {
-      if (authorization !== 'Basic ' + Buffer.from(newPair.secretKey + ':x').toString('base64'))
-        return Response.json({ error: 'Invalid key' }, { status: 401 });
-    } else {
-      assert.equal(origin, 'https://api.conta.paybeehive.com.br');
-      assert.equal(migrated, false);
-      assert.equal(authorization, 'Basic ' + Buffer.from('fixture-secret:x').toString('base64'));
+    assert.equal(String(url), 'https://pagamento.bravuspix.shop/api/integrations/omega-beehive');
+    assert.equal(init?.method, 'POST');
+    assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer ' + beehiveBridgeToken);
+    const body = JSON.parse(String(init?.body));
+    if (body.action === 'save') {
+      if (body.secretKey !== newPair.secretKey) return Response.json({ error: 'Invalid key' }, { status: 422 });
+      savedPair = { publicKey: body.publicKey, secretKey: body.secretKey };
+      revision = 'c'.repeat(64);
+      return Response.json({ configured: true });
     }
-    if (path === '/v1/company') return Response.json({ id: 1, defaultRecipient: { id: 2, document: { number: document } }, permissions });
-    if (path === '/v1/balance/available') return Response.json({ recipientId: 2, amount: 30000 });
-    if (path === '/v1/recipients/2/bank-accounts') return Response.json([account, { ...account, id: 39, documentNumber: '11111111111' }]);
-    if (path === '/v1/transfers' && init?.method === 'POST') {
+    if (body.action === 'account') return Response.json({
+      revision,
+      company: { id: 1, defaultRecipient: { id: 2, document: { number: document } }, permissions },
+      balance: { recipientId: 2, amount: 30000 },
+      banks: [account, { ...account, id: 39, documentNumber: '11111111111' }],
+    });
+    if (body.action === 'transfer') {
+      if (rotateBeforeTransfer) {
+        revision = 'b'.repeat(64);
+        rotateBeforeTransfer = false;
+      }
+      if (body.revision !== revision) return Response.json({ code: 'BEEHIVE_ROTATED' }, { status: 409 });
       sends++;
-      submitted = JSON.parse(String(init.body));
+      submitted = body.transfer;
       throw new TypeError('simulated connection loss after sending');
     }
-    if (path === '/v1/transfers/621' && submitted)
+    if (body.action === 'transferStatus' && body.id === '621' && submitted)
       return Response.json({ id: 621, status: 'success', amount: submitted.amount, externalRef: submitted.externalRef, fee: 1000 });
     return Response.json({ error: 'Unknown transfer' }, { status: 404 });
   };
@@ -111,15 +121,21 @@ test('saque Beehive exige acesso administrativo, confirma a tarifa e concilia um
   assert.equal((await post(base, { ...proposal, amount: '298,00' })).status, 400);
   const quote = await post(base, proposal);
   assert.equal(quote.status, 201);
-  const item = await quote.json();
+  let item = await quote.json();
   assert.equal(item.amountCents, 10025);
   assert.equal(item.feeCents, 999);
   assert.equal(sends, 0);
-  const confirmPath = `${base}/${item.id}/confirm`;
+  let confirmPath = `${base}/${item.id}/confirm`;
   permissions.transferPriceCents = 1000;
   assert.equal((await post(confirmPath)).status, 409);
   permissions.transferPriceCents = 999;
   assert.equal(sends, 0);
+  rotateBeforeTransfer = true;
+  assert.equal((await post(confirmPath)).status, 409);
+  assert.equal(sends, 0);
+  assert.equal((await store.sql.prepare('SELECT status FROM gateway_withdrawals WHERE id=?').get(item.id))?.status, 'draft');
+  item = await (await post(base, proposal)).json();
+  confirmPath = `${base}/${item.id}/confirm`;
   const results = await Promise.all([post(confirmPath), post(confirmPath)]);
   assert.ok(results.every(response => response.status === 200));
   assert.equal(sends, 1);
@@ -140,14 +156,11 @@ test('saque Beehive exige acesso administrativo, confirma a tarifa e concilia um
     call(`${base}/beehive-credentials`, token, { method: 'POST', body: JSON.stringify(payload) });
   assert.equal((await saveKeys(newPair, tokenA)).status, 401);
   assert.equal((await saveKeys({ ...newPair, secretKey: 'sk_fixture_invalid' })).status, 422);
-  assert.equal(await store.sql.prepare('SELECT encrypted FROM gateway_credentials').get(), undefined);
+  assert.equal(savedPair, undefined);
   assert.deepEqual(await (await saveKeys(newPair)).json(), { configured: true });
-  migrated = true;
-  const stored = await store.sql.prepare('SELECT encrypted FROM gateway_credentials').get();
-  assert.ok(stored?.encrypted);
-  assert.doesNotMatch(String(stored.encrypted), /pk_fixture_public|sk_fixture_secret/);
+  assert.deepEqual(savedPair, newPair);
   assert.equal((await saveKeys({ ...newPair, secretKey: 'sk_fixture_invalid' })).status, 422);
-  assert.deepEqual(await store.sql.prepare('SELECT encrypted FROM gateway_credentials').get(), stored);
+  assert.deepEqual(savedPair, newPair);
   const updated = await (await call(base, adminKey)).json();
   assert.equal(updated.accounts.beehive.balanceCents, 30000);
   assert.equal(updated.accounts.beehive.available, true);

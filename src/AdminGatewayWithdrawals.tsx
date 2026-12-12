@@ -58,7 +58,7 @@ export function AdminGatewayWithdrawals({ client }: { client: AdminClient }) {
       form.reset();
       setQuote(null);
       setBankId('');
-      setNotice('Credenciais da Beehive salvas.');
+      setNotice('Credenciais da Beehive atualizadas no Checkout e no Omega.');
       setData(await client.gatewayWithdrawals());
     });
   }
@@ -91,6 +91,7 @@ export function AdminGatewayWithdrawals({ client }: { client: AdminClient }) {
       {notice && <p role="status">{notice}</p>}
       <form className="admin-form" onSubmit={saveCredentials}>
         <h3>Credenciais da Beehive</h3>
+        <p>O Checkout e o Omega usam o mesmo par de chaves.</p>
         <div className="form-grid">
           <label>Chave pública<input name="publicKey" type="text" required minLength={8} maxLength={1024} autoComplete="off" spellCheck={false} disabled={busy} /></label>
           <label>Chave secreta<input name="secretKey" type="password" required minLength={10} maxLength={1024} autoComplete="new-password" disabled={busy} /></label>

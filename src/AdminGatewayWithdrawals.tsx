@@ -49,6 +49,20 @@ export function AdminGatewayWithdrawals({ client }: { client: AdminClient }) {
     void run(async () => setQuote(await client.quoteGatewayWithdrawal(provider, amount, selectedBank)));
   }
 
+  function saveCredentials(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    void run(async () => {
+      await client.saveBeehiveCredentials(String(fields.get('publicKey') ?? ''), String(fields.get('secretKey') ?? ''));
+      form.reset();
+      setQuote(null);
+      setBankId('');
+      setNotice('Credenciais da Beehive salvas.');
+      setData(await client.gatewayWithdrawals());
+    });
+  }
+
   function confirm(item: GatewayWithdrawal) {
     void run(async () => {
       const result = await client.confirmGatewayWithdrawal(item.id);
@@ -75,6 +89,14 @@ export function AdminGatewayWithdrawals({ client }: { client: AdminClient }) {
       {busy && !data && <p role="status">Consultando os gateways…</p>}
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
+      <form className="admin-form" onSubmit={saveCredentials}>
+        <h3>Credenciais da Beehive</h3>
+        <div className="form-grid">
+          <label>Chave pública<input name="publicKey" type="text" required minLength={8} maxLength={1024} autoComplete="off" spellCheck={false} disabled={busy} /></label>
+          <label>Chave secreta<input name="secretKey" type="password" required minLength={10} maxLength={1024} autoComplete="new-password" disabled={busy} /></label>
+        </div>
+        <button className="button secondary" type="submit" disabled={busy}>Validar e salvar chaves</button>
+      </form>
       {data && <>
         <div className="admin-stats">{providerIds.map(id => {
           const item = data.accounts[id];

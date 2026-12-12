@@ -133,6 +133,8 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
             const route = url.pathname.slice(withdrawalPath.length).match(/^\/([a-f0-9-]{36})\/(confirm|refresh)$/);
             if (url.pathname === withdrawalPath && request.method === 'GET') json(response, 200, await withdrawals.view());
             else if (url.pathname === withdrawalPath && request.method === 'POST') json(response, 201, await withdrawals.quote(await readJson(request, 2048)));
+            else if (url.pathname === withdrawalPath + '/beehive-credentials' && request.method === 'POST')
+              json(response, 200, await withdrawals.saveBeehiveCredentials(await readJson(request, 4096)));
             else if (route && request.method === 'POST') {
               if (route[2] === 'confirm') json(response, 200, await withdrawals.confirm(route[1]));
               else json(response, 200, await withdrawals.refresh(route[1], await readJson(request, 2048)));

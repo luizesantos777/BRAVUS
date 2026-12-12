@@ -2495,11 +2495,11 @@ function display(row) {
 }
 var BeehiveResponseError = class extends Error {
   httpStatus;
-  credentialsRotated;
-  constructor(httpStatus, credentialsRotated = false) {
+  code;
+  constructor(httpStatus, code) {
     super("Beehive response error");
     this.httpStatus = httpStatus;
-    this.credentialsRotated = credentialsRotated;
+    this.code = code;
   }
 };
 var GatewayWithdrawals = class {
@@ -2537,7 +2537,7 @@ var GatewayWithdrawals = class {
     });
     if (!response.ok) {
       const error = fields(await response.json().catch(() => null));
-      throw new BeehiveResponseError(response.status, response.status === 409 && error.code === "BEEHIVE_ROTATED");
+      throw new BeehiveResponseError(response.status, typeof error.code === "string" ? error.code : void 0);
     }
     return response.json();
   }
@@ -2565,7 +2565,11 @@ var GatewayWithdrawals = class {
         banks,
         reason
       };
-    } catch {
+    } catch (error) {
+      if (error instanceof BeehiveResponseError && error.code === "BEEHIVE_KEY_REJECTED")
+        throw new PortalError(503, "A Beehive recusou a chave compartilhada. Atualize as credenciais em um dos pain\xE9is.");
+      if (error instanceof BeehiveResponseError && error.code === "BEEHIVE_ACCOUNT_SCOPE")
+        throw new PortalError(503, "A chave compartilhada precisa de permiss\xE3o da Beehive para consultar saldo e contas banc\xE1rias.");
       throw new PortalError(503, "N\xE3o foi poss\xEDvel verificar o saldo e o destino na Beehive.");
     }
   }
@@ -2653,7 +2657,7 @@ var GatewayWithdrawals = class {
       });
       await this.copyResult(id, accepted.amountCents, value);
     } catch (error) {
-      if (error instanceof BeehiveResponseError && error.credentialsRotated) {
+      if (error instanceof BeehiveResponseError && error.httpStatus === 409 && error.code === "BEEHIVE_ROTATED") {
         await this.db.prepare("UPDATE gateway_withdrawals SET status='draft' WHERE id=? AND status='sending'").run(id);
         throw new PortalError(409, "As chaves da Beehive mudaram. Gere uma nova pr\xE9via.");
       }

@@ -50,11 +50,11 @@ function display(row: SqlRow): GatewayWithdrawal {
 
 class BeehiveResponseError extends Error {
   readonly httpStatus: number;
-  readonly credentialsRotated: boolean;
-  constructor(httpStatus: number, credentialsRotated = false) {
+  readonly code?: string;
+  constructor(httpStatus: number, code?: string) {
     super('Beehive response error');
     this.httpStatus = httpStatus;
-    this.credentialsRotated = credentialsRotated;
+    this.code = code;
   }
 }
 
@@ -94,7 +94,7 @@ export class GatewayWithdrawals {
     });
     if (!response.ok) {
       const error = fields(await response.json().catch(() => null));
-      throw new BeehiveResponseError(response.status, response.status === 409 && error.code === 'BEEHIVE_ROTATED');
+      throw new BeehiveResponseError(response.status, typeof error.code === 'string' ? error.code : undefined);
     }
     return response.json();
   }
@@ -120,7 +120,11 @@ export class GatewayWithdrawals {
         feeCents: cents(permission.transferPriceCents) ? permission.transferPriceCents : 0,
         maxAmount: positive(permission.maxTransferAmount) ? permission.maxTransferAmount : 0, banks, reason,
       };
-    } catch {
+    } catch (error) {
+      if (error instanceof BeehiveResponseError && error.code === 'BEEHIVE_KEY_REJECTED')
+        throw new PortalError(503, 'A Beehive recusou a chave compartilhada. Atualize as credenciais em um dos painéis.');
+      if (error instanceof BeehiveResponseError && error.code === 'BEEHIVE_ACCOUNT_SCOPE')
+        throw new PortalError(503, 'A chave compartilhada precisa de permissão da Beehive para consultar saldo e contas bancárias.');
       throw new PortalError(503, 'Não foi possível verificar o saldo e o destino na Beehive.');
     }
   }
@@ -212,7 +216,7 @@ export class GatewayWithdrawals {
       });
       await this.copyResult(id, accepted.amountCents, value);
     } catch (error) {
-      if (error instanceof BeehiveResponseError && error.credentialsRotated) {
+      if (error instanceof BeehiveResponseError && error.httpStatus === 409 && error.code === 'BEEHIVE_ROTATED') {
         await this.db.prepare("UPDATE gateway_withdrawals SET status='draft' WHERE id=? AND status='sending'").run(id);
         throw new PortalError(409, 'As chaves da Beehive mudaram. Gere uma nova prévia.');
       }

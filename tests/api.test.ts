@@ -47,7 +47,10 @@ async function fixture(t: TestContext, { defaultCheckoutRates = false, approveSa
     deliveries.push({ endpoint: subscription.endpoint, payload: String(payload).replace('Lucro Certo Pay', 'Lucro Certo') });
     return { statusCode: 201, body: '', headers: {} };
   });
-  const gatewayWithdrawals = withdrawalTransport && new GatewayWithdrawals(store.sql, { BEEHIVE_CASHOUT_SECRET: 'fixture-secret' }, withdrawalTransport);
+  const gatewayWithdrawals = withdrawalTransport && new GatewayWithdrawals(store.sql, {
+    BEEHIVE_CASHOUT_SECRET: 'fixture-secret',
+    BEEHIVE_CREDENTIALS_KEY: Buffer.alloc(32, 11).toString('base64url'),
+  }, withdrawalTransport);
   const server = createPortalServer(store, { allowedOrigins: ['https://portal.example'], adminKey, push, verifyCheckoutSale, gatewayWithdrawals, manualSalesEnabled: true });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -66,10 +69,19 @@ test('saque Beehive exige acesso administrativo, confirma a tarifa e concilia um
   const permissions = { transferEnabled: true, transferWithSecretEnabled: false, transferPriceCents: 999, transferPricePercent: 0, maxTransferAmount: 50000 };
   let submitted: { amount: number; externalRef: string; bankAccount: unknown } | undefined;
   let sends = 0;
+  let migrated = false;
+  const newPair = { publicKey: 'pk_fixture_public', secretKey: 'sk_fixture_secret' };
   const transport: typeof fetch = async (url, init) => {
-    assert.equal(new URL(String(url)).origin, 'https://api.paybeehive.com.br');
-    assert.equal(new Headers(init?.headers).get('Authorization'), 'Basic ' + Buffer.from('fixture-secret:x').toString('base64'));
-    const path = new URL(String(url)).pathname;
+    const { origin, pathname: path } = new URL(String(url));
+    const authorization = new Headers(init?.headers).get('Authorization');
+    if (origin === 'https://api.paybeehive.com.br') {
+      if (authorization !== 'Basic ' + Buffer.from(newPair.secretKey + ':x').toString('base64'))
+        return Response.json({ error: 'Invalid key' }, { status: 401 });
+    } else {
+      assert.equal(origin, 'https://api.conta.paybeehive.com.br');
+      assert.equal(migrated, false);
+      assert.equal(authorization, 'Basic ' + Buffer.from('fixture-secret:x').toString('base64'));
+    }
     if (path === '/v1/company') return Response.json({ id: 1, defaultRecipient: { id: 2, document: { number: document } }, permissions });
     if (path === '/v1/balance/available') return Response.json({ recipientId: 2, amount: 30000 });
     if (path === '/v1/recipients/2/bank-accounts') return Response.json([account, { ...account, id: 39, documentNumber: '11111111111' }]);
@@ -124,6 +136,22 @@ test('saque Beehive exige acesso administrativo, confirma a tarifa e concilia um
   assert.equal(reconciled.feeCents, 1000);
   assert.equal(sends, 1);
   assert.equal(Number((await store.sql.prepare('SELECT COUNT(*) AS count FROM payouts').get())?.count), 0);
+  const saveKeys = (payload: typeof newPair, token = adminKey) =>
+    call(`${base}/beehive-credentials`, token, { method: 'POST', body: JSON.stringify(payload) });
+  assert.equal((await saveKeys(newPair, tokenA)).status, 401);
+  assert.equal((await saveKeys({ ...newPair, secretKey: 'sk_fixture_invalid' })).status, 422);
+  assert.equal(await store.sql.prepare('SELECT encrypted FROM gateway_credentials').get(), undefined);
+  assert.deepEqual(await (await saveKeys(newPair)).json(), { configured: true });
+  migrated = true;
+  const stored = await store.sql.prepare('SELECT encrypted FROM gateway_credentials').get();
+  assert.ok(stored?.encrypted);
+  assert.doesNotMatch(String(stored.encrypted), /pk_fixture_public|sk_fixture_secret/);
+  assert.equal((await saveKeys({ ...newPair, secretKey: 'sk_fixture_invalid' })).status, 422);
+  assert.deepEqual(await store.sql.prepare('SELECT encrypted FROM gateway_credentials').get(), stored);
+  const updated = await (await call(base, adminKey)).json();
+  assert.equal(updated.accounts.beehive.balanceCents, 30000);
+  assert.equal(updated.accounts.beehive.available, true);
+  assert.doesNotMatch(JSON.stringify(updated), /pk_fixture_public|sk_fixture_secret/);
 });
 test('checkout individual identifica atendentes e parceiros ativos sem expor o acesso privado', async t => {
   const { store, a, b, call } = await fixture(t);

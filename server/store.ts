@@ -111,6 +111,7 @@ export class PortalStore {
         provider_id TEXT, UNIQUE (provider, provider_id)
       );
       CREATE INDEX IF NOT EXISTS gateway_withdrawals_status ON gateway_withdrawals(provider, status);
+      CREATE TABLE IF NOT EXISTS gateway_credentials (provider TEXT PRIMARY KEY, encrypted TEXT NOT NULL);
     `));
       await store.sql.exec(controlsSchema);
       const costColumns = new Set((await store.sql.prepare('PRAGMA table_info(costs)').all()).map(column => column.name));

@@ -8,6 +8,11 @@ const checkoutBeehiveUrl = 'https://pagamento.bravuspix.shop/api/integrations/om
 const quoteLifetime = 10 * 60_000;
 const confirmId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const maxCents = 2_147_483_647;
+const credentialErrors = new Set([
+  'BEEHIVE_SECRET_FORMAT', 'BEEHIVE_PUBLIC_FORMAT', 'BEEHIVE_KEY_REJECTED',
+  'BEEHIVE_COMPANY_UNCONFIRMED', 'BEEHIVE_COMPANY_BLOCKED',
+  'BEEHIVE_VALIDATION_UNAVAILABLE', 'BEEHIVE_SAVE_UNAVAILABLE',
+]);
 const digits = (value: unknown) => typeof value === 'string' ? value.replace(/\D/g, '') : '';
 const positive = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 const cents = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= maxCents;
@@ -51,8 +56,8 @@ function display(row: SqlRow): GatewayWithdrawal {
 class BeehiveResponseError extends Error {
   readonly httpStatus: number;
   readonly code?: string;
-  constructor(httpStatus: number, code?: string) {
-    super('Beehive response error');
+  constructor(httpStatus: number, code?: string, message?: string) {
+    super(message ?? 'Beehive response error');
     this.httpStatus = httpStatus;
     this.code = code;
   }
@@ -75,6 +80,9 @@ export class GatewayWithdrawals {
       const result = fields(await this.checkoutRequest({ action: 'save', publicKey, secretKey }));
       if (result.configured !== true) throw new Error('Checkout response not confirmed');
     } catch (error) {
+      if (error instanceof BeehiveResponseError && error.code && credentialErrors.has(error.code) &&
+        [400, 422, 503].includes(error.httpStatus))
+        throw new PortalError(error.httpStatus, error.message, error.code);
       if (error instanceof BeehiveResponseError && error.httpStatus === 400)
         throw new PortalError(400, 'Informe as chaves pública e secreta da Beehive.');
       if (error instanceof BeehiveResponseError && error.httpStatus === 422)
@@ -94,7 +102,11 @@ export class GatewayWithdrawals {
     });
     if (!response.ok) {
       const error = fields(await response.json().catch(() => null));
-      throw new BeehiveResponseError(response.status, typeof error.code === 'string' ? error.code : undefined);
+      throw new BeehiveResponseError(
+        response.status,
+        typeof error.code === 'string' ? error.code : undefined,
+        typeof error.error === 'string' ? error.error : undefined,
+      );
     }
     return response.json();
   }

@@ -16,7 +16,15 @@ import { applyRequestedPartnerTariff } from './partner-tariff-migration.ts';
 import { isPdfReceipt } from '../src/receipt-types.ts';
 import type { VerifiedCheckoutSale } from './checkout-sales.ts';
 
-export class PortalError extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status; } }
+export class PortalError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
 export interface Authenticated { id: string }
 export interface AuditActor { id: string; name: string }
 const systemActor: AuditActor = { id: 'system', name: 'Sistema / terminal' };

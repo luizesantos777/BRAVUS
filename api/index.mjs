@@ -599,9 +599,11 @@ function receiptExtension(mime) {
 // server/store.ts
 var PortalError = class extends Error {
   status;
-  constructor(status, message) {
+  code;
+  constructor(status, message, code) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 };
 var systemActor = { id: "system", name: "Sistema / terminal" };
@@ -1960,7 +1962,10 @@ function createPortalHandler(store, options = {}) {
         return;
       }
       const status = error instanceof PortalError ? error.status : 500;
-      json(response, status, { error: status === 500 ? "N\xE3o foi poss\xEDvel concluir a solicita\xE7\xE3o. Tente novamente." : error.message });
+      json(response, status, {
+        error: status === 500 ? "N\xE3o foi poss\xEDvel concluir a solicita\xE7\xE3o. Tente novamente." : error.message,
+        ...error instanceof PortalError && error.code ? { code: error.code } : {}
+      });
     }
   };
 }
@@ -2467,6 +2472,15 @@ var checkoutBeehiveUrl = "https://pagamento.bravuspix.shop/api/integrations/omeg
 var quoteLifetime = 10 * 6e4;
 var confirmId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 var maxCents = 2147483647;
+var credentialErrors = /* @__PURE__ */ new Set([
+  "BEEHIVE_SECRET_FORMAT",
+  "BEEHIVE_PUBLIC_FORMAT",
+  "BEEHIVE_KEY_REJECTED",
+  "BEEHIVE_COMPANY_UNCONFIRMED",
+  "BEEHIVE_COMPANY_BLOCKED",
+  "BEEHIVE_VALIDATION_UNAVAILABLE",
+  "BEEHIVE_SAVE_UNAVAILABLE"
+]);
 var digits = (value) => typeof value === "string" ? value.replace(/\D/g, "") : "";
 var positive = (value) => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 var cents = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= maxCents;
@@ -2496,8 +2510,8 @@ function display(row) {
 var BeehiveResponseError = class extends Error {
   httpStatus;
   code;
-  constructor(httpStatus, code) {
-    super("Beehive response error");
+  constructor(httpStatus, code, message) {
+    super(message ?? "Beehive response error");
     this.httpStatus = httpStatus;
     this.code = code;
   }
@@ -2517,6 +2531,8 @@ var GatewayWithdrawals = class {
       const result = fields(await this.checkoutRequest({ action: "save", publicKey, secretKey }));
       if (result.configured !== true) throw new Error("Checkout response not confirmed");
     } catch (error) {
+      if (error instanceof BeehiveResponseError && error.code && credentialErrors.has(error.code) && [400, 422, 503].includes(error.httpStatus))
+        throw new PortalError(error.httpStatus, error.message, error.code);
       if (error instanceof BeehiveResponseError && error.httpStatus === 400)
         throw new PortalError(400, "Informe as chaves p\xFAblica e secreta da Beehive.");
       if (error instanceof BeehiveResponseError && error.httpStatus === 422)
@@ -2537,7 +2553,11 @@ var GatewayWithdrawals = class {
     });
     if (!response.ok) {
       const error = fields(await response.json().catch(() => null));
-      throw new BeehiveResponseError(response.status, typeof error.code === "string" ? error.code : void 0);
+      throw new BeehiveResponseError(
+        response.status,
+        typeof error.code === "string" ? error.code : void 0,
+        typeof error.error === "string" ? error.error : void 0
+      );
     }
     return response.json();
   }

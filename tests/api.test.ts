@@ -79,7 +79,8 @@ test('saque Beehive exige acesso administrativo, confirma a tarifa e concilia um
     assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer ' + beehiveBridgeToken);
     const body = JSON.parse(String(init?.body));
     if (body.action === 'save') {
-      if (body.secretKey !== newPair.secretKey) return Response.json({ error: 'Invalid key' }, { status: 422 });
+      if (body.secretKey !== newPair.secretKey)
+        return Response.json({ code: 'BEEHIVE_KEY_REJECTED', error: 'A Beehive recusou a chave secreta.' }, { status: 422 });
       savedPair = { publicKey: body.publicKey, secretKey: body.secretKey };
       revision = 'c'.repeat(64);
       return Response.json({ configured: true });
@@ -155,7 +156,9 @@ test('saque Beehive exige acesso administrativo, confirma a tarifa e concilia um
   const saveKeys = (payload: typeof newPair, token = adminKey) =>
     call(`${base}/beehive-credentials`, token, { method: 'POST', body: JSON.stringify(payload) });
   assert.equal((await saveKeys(newPair, tokenA)).status, 401);
-  assert.equal((await saveKeys({ ...newPair, secretKey: 'sk_fixture_invalid' })).status, 422);
+  const refused = await saveKeys({ ...newPair, secretKey: 'sk_fixture_invalid' });
+  assert.equal(refused.status, 422);
+  assert.deepEqual(await refused.json(), { code: 'BEEHIVE_KEY_REJECTED', error: 'A Beehive recusou a chave secreta.' });
   assert.equal(savedPair, undefined);
   assert.deepEqual(await (await saveKeys(newPair)).json(), { configured: true });
   assert.deepEqual(savedPair, newPair);

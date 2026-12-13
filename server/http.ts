@@ -257,7 +257,10 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
     } catch (error) {
       if (response.headersSent) { response.end(); return; }
       const status = error instanceof PortalError ? error.status : 500;
-      json(response, status, { error: status === 500 ? 'Não foi possível concluir a solicitação. Tente novamente.' : (error as Error).message });
+      json(response, status, {
+        error: status === 500 ? 'Não foi possível concluir a solicitação. Tente novamente.' : (error as Error).message,
+        ...(error instanceof PortalError && error.code ? { code: error.code } : {}),
+      });
     }
   };
 }

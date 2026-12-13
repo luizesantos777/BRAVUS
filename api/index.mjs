@@ -231,6 +231,24 @@ async function correctThaysHistory(db) {
   }
   await db.prepare("INSERT INTO schema_migrations VALUES (?)").run(THAYS_HISTORY_MIGRATION);
 }
+var THAYS_CURRENT_MIGRATION = "thays-20-percent-300-from-2026-12-13-v1";
+async function applyThaysCurrentTariff(db) {
+  if (await db.prepare("SELECT id FROM schema_migrations WHERE id=?").get(THAYS_CURRENT_MIGRATION)) return;
+  const accounts = await db.prepare("SELECT id,name,partner_fee_rules FROM attendants WHERE account_kind='partner' AND active=1 AND lower(trim(name))='thays'").all();
+  if (accounts.length !== 1) return;
+  const account = accounts[0], actor = { id: "system", name: "Sistema / altera\xE7\xE3o solicitada" };
+  const rules = JSON.stringify([{ effectiveFrom: "0001-01-01", feeBps: 1500, fixedFeeCents: 300 }, { effectiveFrom: "2026-12-13", feeBps: 2e3, fixedFeeCents: 300 }]);
+  await db.prepare("UPDATE attendants SET partner_fee_rules=? WHERE id=?").run(rules, String(account.id));
+  await appendAudit(db, actor, "partner.tariff_changed", String(account.id), String(account.name), { rules: String(account.partner_fee_rules) }, { rules, effectiveFrom: "2026-12-13", feeBps: 2e3, fixedFeeCents: 300 });
+  const sales = await db.prepare("SELECT id,fee_cents,attendant_fee_cents,amount_cents,commission_bps,commission_mode FROM sales WHERE attendant_id=? AND date>='2026-12-13'").all(String(account.id));
+  for (const sale of sales) {
+    const fee = Math.floor((Number(sale.amount_cents) * 2e3 + 5e3) / 1e4) + 300;
+    if (Number(sale.fee_cents) === fee && sale.attendant_fee_cents != null && Number(sale.attendant_fee_cents) === fee && Number(sale.commission_bps) === 1e4 && sale.commission_mode === "gross-share-less-fees") continue;
+    await appendAudit(db, actor, "partner.dated_sale_repriced", String(sale.id), String(account.name), { feeCents: Number(sale.fee_cents), attendantFeeCents: sale.attendant_fee_cents == null ? null : Number(sale.attendant_fee_cents), commissionBps: Number(sale.commission_bps), commissionMode: String(sale.commission_mode) }, { feeCents: fee, attendantFeeCents: fee, commissionBps: 1e4, commissionMode: "gross-share-less-fees", effectiveFrom: "2026-12-13", feeBps: 2e3, fixedFeeCents: 300 });
+    await db.prepare("UPDATE sales SET fee_cents=?,attendant_fee_cents=?,commission_bps=10000,commission_mode='gross-share-less-fees' WHERE id=?").run(fee, fee, String(sale.id));
+  }
+  await db.prepare("INSERT INTO schema_migrations VALUES (?)").run(THAYS_CURRENT_MIGRATION);
+}
 
 // server/beehive-cost-migration.ts
 var BEEHIVE_COST_MIGRATION = "beehive-pix-history-599-plus-199-2026-12-07-v1";
@@ -835,6 +853,7 @@ var PortalStore = class _PortalStore {
       await applyRequestedPartnerTariff(store.sql);
       await recalculateBeehiveCosts(store.sql);
       await correctThaysHistory(store.sql);
+      await applyThaysCurrentTariff(store.sql);
     });
   }
   /** Runs inside initialization's write transaction, including the audit and marker. */
@@ -917,7 +936,7 @@ var PortalStore = class _PortalStore {
       const attendants = rows2.map((row) => {
         const records = ownSales.get(String(row.id)) ?? [];
         const finance = calculateFinance(records, ownCosts.get(String(row.id)) ?? [], ownPayouts.get(String(row.id)) ?? [], "all", today, row.accountKind);
-        const historicalTariffCheck = row.accountKind === "partner" && String(row.name).trim().toLowerCase() === "thays" ? records.filter((s) => s.status === "approved").reduce((r, s) => ({ count: r.count + 1, grossCents: r.grossCents + s.amountCents, actualFeeCents: r.actualFeeCents + s.feeCents, expectedFeeCents: r.expectedFeeCents + Math.floor((s.amountCents * 1500 + 5e3) / 1e4) + 300 }), { count: 0, grossCents: 0, actualFeeCents: 0, expectedFeeCents: 0 }) : void 0;
+        const historicalTariffCheck = row.accountKind === "partner" && String(row.name).trim().toLowerCase() === "thays" ? records.filter((s) => s.status === "approved").reduce((r, s) => ({ count: r.count + 1, grossCents: r.grossCents + s.amountCents, actualFeeCents: r.actualFeeCents + s.feeCents, expectedFeeCents: r.expectedFeeCents + Math.floor((s.amountCents * (s.date >= "2026-12-13" ? 2e3 : 1500) + 5e3) / 1e4) + 300 }), { count: 0, grossCents: 0, actualFeeCents: 0, expectedFeeCents: 0 }) : void 0;
         return { ...row, ...historicalTariffCheck ? { historicalTariffCheck } : {}, checkoutDomain: row.checkoutDomain ?? defaultCheckoutDomain(row.accountKind), gatewayProvider: row.gatewayProvider === null || isGatewayProviderId(row.gatewayProvider) ? row.gatewayProvider : null, partnerFeeRules: JSON.parse(String(row.partnerFeeRules)), active: row.active === 1, canDelete: row.canDelete === 1, salesCount: records.length, grossCents: records.reduce((sum, sale) => sum + sale.amountCents, 0), finance, ...row.accountKind === "partner" ? { marketing: calculateMarketing(finance, ownPartnerAds.get(String(row.id)) ?? [], "all", today), business: calculatePartnerBusiness(records, "all", today, this.gatewayConfig?.active.cost) } : {} };
       });
       return { attendants, payouts, checkouts: await new _PortalStore(db, this.gatewayConfig, this.gatewaySyncView).checkouts(), costs: costs.slice(0, 100), pendingSalesCount: sales.filter((sale) => sale.status === "pending").length, todayAdsCents: costs.filter((cost2) => cost2.date === today).reduce((sum, cost2) => sum + cost2.adsCents, 0), ...this.gatewaySyncView ? { gatewaySync: this.gatewaySyncView } : {}, ...this.gatewayConfig ? { gatewayProviders: this.gatewayConfig.providers.map(({ id, configured, excluded, pausedUntil }) => ({ id, configured, excluded, pausedUntil })) } : {} };

@@ -1,4 +1,4 @@
-import { correctThaysHistory } from './thays-history-tariff.ts';
+import { correctThaysHistory, applyThaysCurrentTariff } from './thays-history-tariff.ts';
 import { recalculateBeehiveCosts } from './beehive-cost-migration.ts';
 import { calculatePartnerBusiness, partnerGatewayCost, PARTNER_PROVIDER_FEE_BPS, PARTNER_PROVIDER_FIXED_FEE_CENTS } from '../src/partner-business.ts';
 import type { GatewayConfigSnapshot } from './gateway-sync.ts';
@@ -243,6 +243,7 @@ export class PortalStore {
       await applyRequestedPartnerTariff(store.sql);
       await recalculateBeehiveCosts(store.sql);
       await correctThaysHistory(store.sql);
+      await applyThaysCurrentTariff(store.sql);
     });
   }
   /** Runs inside initialization's write transaction, including the audit and marker. */
@@ -324,7 +325,7 @@ export class PortalStore {
       const attendants = rows.map(row => {
         const records = ownSales.get(String(row.id)) ?? [];
         const finance = calculateFinance(records, ownCosts.get(String(row.id)) ?? [], ownPayouts.get(String(row.id)) ?? [], 'all', today, row.accountKind as AccountKind);
-        const historicalTariffCheck = row.accountKind === 'partner' && String(row.name).trim().toLowerCase() === 'thays' ? records.filter(s => s.status === 'approved').reduce((r,s) => ({count:r.count+1,grossCents:r.grossCents+s.amountCents,actualFeeCents:r.actualFeeCents+s.feeCents,expectedFeeCents:r.expectedFeeCents+Math.floor((s.amountCents*1500+5000)/10000)+300}), {count:0,grossCents:0,actualFeeCents:0,expectedFeeCents:0}) : undefined;
+        const historicalTariffCheck = row.accountKind === 'partner' && String(row.name).trim().toLowerCase() === 'thays' ? records.filter(s => s.status === 'approved').reduce((r,s) => ({count:r.count+1,grossCents:r.grossCents+s.amountCents,actualFeeCents:r.actualFeeCents+s.feeCents,expectedFeeCents:r.expectedFeeCents+Math.floor((s.amountCents*(s.date >= '2026-12-13' ? 2000 : 1500)+5000)/10000)+300}), {count:0,grossCents:0,actualFeeCents:0,expectedFeeCents:0}) : undefined;
         return { ...row, ...(historicalTariffCheck ? { historicalTariffCheck } : {}), checkoutDomain: row.checkoutDomain ?? defaultCheckoutDomain(row.accountKind as AccountKind), gatewayProvider: row.gatewayProvider === null || isGatewayProviderId(row.gatewayProvider) ? row.gatewayProvider : null, partnerFeeRules: JSON.parse(String(row.partnerFeeRules)), active: row.active === 1, canDelete: row.canDelete === 1, salesCount: records.length, grossCents: records.reduce((sum, sale) => sum + sale.amountCents, 0), finance, ...(row.accountKind === 'partner' ? { marketing: calculateMarketing(finance, ownPartnerAds.get(String(row.id)) ?? [], 'all', today), business: calculatePartnerBusiness(records, 'all', today, this.gatewayConfig?.active.cost) } : {}) };
       }) as unknown as AdminAttendant[];
       return { attendants, payouts, checkouts: await new PortalStore(db, this.gatewayConfig, this.gatewaySyncView).checkouts(), costs: costs.slice(0, 100), pendingSalesCount: sales.filter(sale => sale.status === 'pending').length, todayAdsCents: costs.filter(cost => cost.date === today).reduce((sum, cost) => sum + cost.adsCents, 0), ...(this.gatewaySyncView ? { gatewaySync: this.gatewaySyncView } : {}), ...(this.gatewayConfig ? { gatewayProviders: this.gatewayConfig.providers.map(({ id, configured, excluded, pausedUntil }) => ({ id, configured, excluded, pausedUntil })) } : {}) };

@@ -1,3 +1,4 @@
+import { correctThaysHistory } from './thays-history-tariff.ts';
 import { recalculateBeehiveCosts } from './beehive-cost-migration.ts';
 import { calculatePartnerBusiness, partnerGatewayCost, PARTNER_PROVIDER_FEE_BPS, PARTNER_PROVIDER_FIXED_FEE_CENTS } from '../src/partner-business.ts';
 import type { GatewayConfigSnapshot } from './gateway-sync.ts';
@@ -241,6 +242,7 @@ export class PortalStore {
       await store.applyPartnerFixedFee();
       await applyRequestedPartnerTariff(store.sql);
       await recalculateBeehiveCosts(store.sql);
+      await correctThaysHistory(store.sql);
     });
   }
   /** Runs inside initialization's write transaction, including the audit and marker. */

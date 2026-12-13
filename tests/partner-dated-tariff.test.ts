@@ -127,6 +127,7 @@ for(const driver of ['sqlite','libsql'] as const)test(driver+': DEDA recebe 20% 
  const store=await (driver==='sqlite'?PortalStore.open(path):PortalStore.open(libsqlDatabase(createClient({url:'file:'+path,intMode:'number'}))));
  try {
   const deda=await store.createPartner('DEDA'),other=await store.createPartner('DEDA outro');
+  await store.sql.prepare('UPDATE attendants SET created_at=? WHERE id=?').run('2026-12-07T12:00:00.000Z',deda.id);
   await store.saveProfile({id:deda.id},{name:'DEDA',email:'',phone:'',pixType:'email',pixKey:'deda@example.test',pixOwner:'DEDA'});
   for(const date of ['2026-11-01',businessToday()])await store.recordSales({id:deda.id},input(date),'deda_'+date);
   for(const sale of await store.sales({id:deda.id}))await store.reviewSale(sale.id,{status:'approved',note:'Aprovação original'});

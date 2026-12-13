@@ -1,11 +1,11 @@
 import type { SqlDatabase } from './database.ts';
 import { appendAudit } from './controls-schema.ts';
 
-export const THAYS_HISTORY_MIGRATION = 'thays-2026-12-12-13-history-15-percent-300-v1';
+export const THAYS_HISTORY_MIGRATION = 'thays-2026-12-12-13-history-15-percent-300-active-v2';
 /** Historical correction only: do not change the profile or any other dates. */
 export async function correctThaysHistory(db: SqlDatabase) {
   if (await db.prepare('SELECT id FROM schema_migrations WHERE id=?').get(THAYS_HISTORY_MIGRATION)) return;
-  const accounts = await db.prepare("SELECT id,name FROM attendants WHERE account_kind='partner' AND lower(trim(name))='thays'").all();
+  const accounts = await db.prepare("SELECT id,name FROM attendants WHERE account_kind='partner' AND active=1 AND lower(trim(name))='thays'").all();
   if (accounts.length !== 1) return;
   const account = accounts[0];
   const sales = await db.prepare("SELECT id,fee_cents,attendant_fee_cents,amount_cents,commission_bps,commission_mode FROM sales WHERE attendant_id=? AND date BETWEEN '2026-12-12' AND '2026-12-13'").all(String(account.id));

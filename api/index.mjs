@@ -207,10 +207,10 @@ var controlsSchema = `
 `;
 
 // server/thays-history-tariff.ts
-var THAYS_HISTORY_MIGRATION = "thays-2026-12-12-13-history-15-percent-300-v1";
+var THAYS_HISTORY_MIGRATION = "thays-2026-12-12-13-history-15-percent-300-active-v2";
 async function correctThaysHistory(db) {
   if (await db.prepare("SELECT id FROM schema_migrations WHERE id=?").get(THAYS_HISTORY_MIGRATION)) return;
-  const accounts = await db.prepare("SELECT id,name FROM attendants WHERE account_kind='partner' AND lower(trim(name))='thays'").all();
+  const accounts = await db.prepare("SELECT id,name FROM attendants WHERE account_kind='partner' AND active=1 AND lower(trim(name))='thays'").all();
   if (accounts.length !== 1) return;
   const account = accounts[0];
   const sales = await db.prepare("SELECT id,fee_cents,attendant_fee_cents,amount_cents,commission_bps,commission_mode FROM sales WHERE attendant_id=? AND date BETWEEN '2026-12-12' AND '2026-12-13'").all(String(account.id));
@@ -917,7 +917,8 @@ var PortalStore = class _PortalStore {
       const attendants = rows2.map((row) => {
         const records = ownSales.get(String(row.id)) ?? [];
         const finance = calculateFinance(records, ownCosts.get(String(row.id)) ?? [], ownPayouts.get(String(row.id)) ?? [], "all", today, row.accountKind);
-        return { ...row, checkoutDomain: row.checkoutDomain ?? defaultCheckoutDomain(row.accountKind), gatewayProvider: row.gatewayProvider === null || isGatewayProviderId(row.gatewayProvider) ? row.gatewayProvider : null, partnerFeeRules: JSON.parse(String(row.partnerFeeRules)), active: row.active === 1, canDelete: row.canDelete === 1, salesCount: records.length, grossCents: records.reduce((sum, sale) => sum + sale.amountCents, 0), finance, ...row.accountKind === "partner" ? { marketing: calculateMarketing(finance, ownPartnerAds.get(String(row.id)) ?? [], "all", today), business: calculatePartnerBusiness(records, "all", today, this.gatewayConfig?.active.cost) } : {} };
+        const historicalTariffCheck = row.accountKind === "partner" && String(row.name).trim().toLowerCase() === "thays" ? records.filter((s) => s.status === "approved" && s.date >= "2026-12-12" && s.date <= "2026-12-13").reduce((r, s) => ({ count: r.count + 1, grossCents: r.grossCents + s.amountCents, actualFeeCents: r.actualFeeCents + s.feeCents, expectedFeeCents: r.expectedFeeCents + Math.floor((s.amountCents * 1500 + 5e3) / 1e4) + 300 }), { count: 0, grossCents: 0, actualFeeCents: 0, expectedFeeCents: 0 }) : void 0;
+        return { ...row, ...historicalTariffCheck ? { historicalTariffCheck } : {}, checkoutDomain: row.checkoutDomain ?? defaultCheckoutDomain(row.accountKind), gatewayProvider: row.gatewayProvider === null || isGatewayProviderId(row.gatewayProvider) ? row.gatewayProvider : null, partnerFeeRules: JSON.parse(String(row.partnerFeeRules)), active: row.active === 1, canDelete: row.canDelete === 1, salesCount: records.length, grossCents: records.reduce((sum, sale) => sum + sale.amountCents, 0), finance, ...row.accountKind === "partner" ? { marketing: calculateMarketing(finance, ownPartnerAds.get(String(row.id)) ?? [], "all", today), business: calculatePartnerBusiness(records, "all", today, this.gatewayConfig?.active.cost) } : {} };
       });
       return { attendants, payouts, checkouts: await new _PortalStore(db, this.gatewayConfig, this.gatewaySyncView).checkouts(), costs: costs.slice(0, 100), pendingSalesCount: sales.filter((sale) => sale.status === "pending").length, todayAdsCents: costs.filter((cost2) => cost2.date === today).reduce((sum, cost2) => sum + cost2.adsCents, 0), ...this.gatewaySyncView ? { gatewaySync: this.gatewaySyncView } : {}, ...this.gatewayConfig ? { gatewayProviders: this.gatewayConfig.providers.map(({ id, configured, excluded, pausedUntil }) => ({ id, configured, excluded, pausedUntil })) } : {} };
     }, "read");

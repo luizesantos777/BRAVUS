@@ -7,6 +7,8 @@ const receipt={name:'receipt.pdf',mime:'application/pdf',base64:pdfReceiptBytes(
 test('Thays 12/13 December fees recalculate balance, preserving other dates, other partners and paid PIX',async()=>{
  const store=await PortalStore.open(':memory:');try{
   const thays=await store.createPartner('THAYS'),other=await store.createPartner('Outro');
+  const old=await store.createPartner('Thays');await store.sql.prepare('UPDATE attendants SET active=0 WHERE id=?').run(old.id);
+  await store.sql.prepare('INSERT OR IGNORE INTO schema_migrations VALUES (?)').run('thays-2026-12-12-13-history-15-percent-300-v1');
   await store.saveProfile({id:thays.id},{name:'THAYS',email:'',phone:'',pixType:'email',pixKey:'thays@example.test',pixOwner:'THAYS'});
   for(const date of ['2026-12-11','2026-12-12','2026-12-13'])await store.recordCheckoutSale({orderId:randomUUID(),accountId:thays.id,amountCents:10000,provider:'beehive',gatewayCostCents:798,date,time:'12:00',receipt});
   await store.recordCheckoutSale({orderId:randomUUID(),accountId:other.id,amountCents:10000,provider:'beehive',date:'2026-12-12',time:'12:00',receipt});
@@ -17,6 +19,7 @@ test('Thays 12/13 December fees recalculate balance, preserving other dates, oth
   assert.deepEqual(after.map(s=>({...s})),before.map(s=>({...s,...(s.attendant_id===thays.id&&String(s.date)>='2026-12-12'?{fee_cents:1800,attendant_fee_cents:1800}:{})})));
   assert.equal((await store.portal({id:thays.id},'all')).finance.availableCents,balance-before.filter(s=>s.attendant_id===thays.id&&String(s.date)>='2026-12-12').reduce((sum,s)=>sum+1800-Number(s.attendant_fee_cents),0));
   assert.deepEqual(await store.payouts({id:thays.id}),payments);assert.deepEqual(await store.profile({id:thays.id}),profile);
+  const check=(await store.adminDashboard()).attendants.find(a=>a.id===thays.id)!.historicalTariffCheck!;assert.equal(check.count,2);assert.equal(check.actualFeeCents,3600);assert.equal(check.expectedFeeCents,3600);
   const audit=await store.sql.prepare('SELECT count(*) AS n FROM audit_events').get();await store.sql.transaction(db=>correctThaysHistory(db));assert.deepEqual(await store.sql.prepare('SELECT count(*) AS n FROM audit_events').get(),audit);
  }finally{store.close();}
 });

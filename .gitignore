@@ -17,3 +17,6 @@ playwright-report/
 # Artefatos locais de trabalho (rodadas)
 work/
 work-e2e-local.log
+preview-*.log
+preview-*.err
+preview-flow.txt

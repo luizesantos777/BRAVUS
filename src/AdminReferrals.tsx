@@ -115,6 +115,7 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
         </tbody></table></div>
       </> : <p className="section-description">Nenhum indicador com créditos de indicação ainda.</p>}
       <h3>Repasses de indicação</h3>
+      {data?.payouts.length ? <div className="admin-row-actions"><button className="button secondary" disabled={busy} onClick={() => { void client.downloadReferralPayouts().catch(() => undefined); }}>Exportar CSV</button></div> : null}
       {data?.payouts.length ? <div className="table-scroll"><table><thead><tr><th>Indicador</th><th>Valor</th><th>Estado</th><th>Referência externa</th><th>Comprovante</th><th>Reservado em</th><th>Confirmado em</th><th>Ações</th></tr></thead><tbody>
         {data.payouts.map(payout => <tr key={payout.id}><td><strong>{payout.beneficiaryName}</strong></td><td className="money-cell">{money(payout.amountCents)}</td>
           <td><span className={`sale-status ${payout.state === 'confirmed' ? 'approved' : payout.state === 'cancelled' ? 'rejected' : 'pending'}`}>{referralPayoutStateLabel(payout.state)}</span></td>

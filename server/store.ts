@@ -1339,6 +1339,8 @@ export class PortalStore {
     }
     return result.sort((a, b) => a.beneficiaryName.localeCompare(b.beneficiaryName, 'pt-BR'));
   }
+  /** Repasses de indicação para exportação CSV (gate §7 da F4). */
+  async referralPayoutsForExport(): Promise<ReferralPayoutView[]> { return this.referralPayoutViews('', []); }
   /** Reserva de repasse na mesma transação que confere o disponível; idempotente por requestKey (escopo §6). */
   async reserveReferralPayout(input: unknown, requestKey: string, actor: AuditActor = systemActor): Promise<{ payout: ReferralPayoutView; duplicate: boolean }> {
     const data = this.adminFields(input);

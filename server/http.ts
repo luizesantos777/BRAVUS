@@ -14,7 +14,7 @@ import type { PushService } from './push.ts';
 import type { BackupService } from './backups.ts';
 import type { GatewayWithdrawals } from './gateway-withdrawals.ts';
 import { readAudit, readFinancialReport } from './admin-controls.ts';
-import { financialCsv } from '../src/admin-domain.ts';
+import { financialCsv, referralPayoutsCsv } from '../src/admin-domain.ts';
 import { receiptExtension } from '../src/receipt-types.ts';
 import { isCheckoutAttendantId } from '../src/checkout-link.ts';
 import { parseCheckoutSaleProof, parseVerifiedCheckoutSale, verifyCheckoutSale, wakeCheckoutSales } from './checkout-sales.ts';
@@ -229,6 +229,10 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
               else json(response, 200, await store.cancelReferralPayout(referralPayoutRoute[1], actor));
             }
             else if (url.pathname === '/api/admin/referrals/settings' && request.method === 'POST') json(response, 200, await store.setReferralPayoutSettings(await readJson(request, 4096), actor));
+            else if (url.pathname === '/api/admin/referrals/payouts.csv' && request.method === 'GET') {
+              response.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="bravus-repasses-indicacao.csv"', 'Cache-Control': 'private, no-store' });
+              response.end(referralPayoutsCsv(await store.referralPayoutsForExport()));
+            }
             else throw new PortalError(404, 'Recurso administrativo não encontrado.');
           } else throw new PortalError(404, 'Recurso administrativo não encontrado.');
           return;

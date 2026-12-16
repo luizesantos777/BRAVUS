@@ -1,6 +1,7 @@
 import { recordedPartnerGatewayCost } from './partner-business.ts';
 import { businessToday, calculateMarketingSummary, payoutNet, saleEarnings, validDate } from './domain.ts';
 import type { AdminAttendant, AdminCost, AdminPayout, AdminSale, AccountKind, MarketingSummary, PartnerAdsCost } from './domain.ts';
+import type { ReferralPayoutState, ReferralPayoutView } from './referral-domain.ts';
 
 export const auditActions = {
   'sale.approved': 'Venda aprovada', 'sale.rejected': 'Venda recusada',
@@ -99,4 +100,13 @@ export function financialCsv(report: FinancialReport): string {
   const headings = ['Atendente', 'Início', 'Fim', 'Vendas aprovadas', 'Faturamento', 'Taxas de venda', 'Comissão após taxas de venda', 'ADS', 'Ajustes', 'Parte do atendente no saque', 'Valor gerado para repasse', 'Repasses brutos pagos', 'PIX líquido pago', 'Taxa total de saque', 'Parte BRAVUS no saque', 'Lucro BRAVUS', 'Movimentação de caixa', 'ADS próprios do parceiro (controle)', 'ADS totais do parceiro (controle)', 'Lucro do parceiro após ADS', 'ROI do parceiro (%)', 'Custo real do gateway'];
   const row = (name: string, values: FinancialTotals, marketing?: MarketingSummary) => [text(name), report.start, report.end, values.count, ...(['grossCents', 'gatewayFeeCents', 'commissionCents', 'adsCents', 'adjustmentsCents', 'attendantWithdrawalFeeCents', 'netCommissionCents', 'paidPayoutCents', 'paidPayoutNetCents', 'withdrawalGatewayFeeCents', 'businessWithdrawalFeeCents', 'businessProfitCents', 'cashMovementCents'] as const).map(key => (values[key] / 100).toFixed(2).replace('.', ',')), ...(['ownAdsCents', 'totalAdsCents', 'profitCents'] as const).map(key => marketing ? (marketing[key] / 100).toFixed(2).replace('.', ',') : ''), marketing?.roiPercent == null ? '' : marketing.roiPercent.toFixed(2).replace('.', ','), ((values.gatewayCostCents ?? values.gatewayFeeCents) / 100).toFixed(2).replace('.', ',')].join(';');
   return '\uFEFF' + [headings.map(text).join(';'), ...report.attendants.map(a => row(a.attendantName, a, a.marketing)), row('TOTAL', report.totals, report.marketing)].join('\r\n') + '\r\n';
+}
+
+/** CSV dos repasses de indicação (gate §7 da F4): exportação da lista administrativa. */
+export function referralPayoutsCsv(payouts: ReferralPayoutView[]): string {
+  const text = (value: string) => '"' + (/^[\s]*[=+\-@]/.test(value) ? "'" + value : value).replaceAll('"', '""') + '"';
+  const stateLabel = (state: ReferralPayoutState) => state === 'confirmed' ? 'Pago' : state === 'cancelled' ? 'Cancelado' : state === 'review' ? 'Em revisão' : 'Reservado';
+  const cents = (value: number) => (value / 100).toFixed(2).replace('.', ',');
+  const headings = ['Indicador', 'Valor', 'Estado', 'Referência externa', 'Comprovante', 'Reservado em', 'Confirmado em'];
+  return '\uFEFF' + [headings.map(text).join(';'), ...payouts.map(payout => [text(payout.beneficiaryName), cents(payout.amountCents), text(stateLabel(payout.state)), text(payout.externalReference ?? ''), text(payout.receiptNote), payout.reservedAt, payout.confirmedAt ?? ''].join(';'))].join('\r\n') + '\r\n';
 }

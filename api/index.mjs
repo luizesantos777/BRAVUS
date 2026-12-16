@@ -2011,6 +2011,10 @@ var PortalStore = class _PortalStore {
     }
     return result.sort((a, b) => a.beneficiaryName.localeCompare(b.beneficiaryName, "pt-BR"));
   }
+  /** Repasses de indicação para exportação CSV (gate §7 da F4). */
+  async referralPayoutsForExport() {
+    return this.referralPayoutViews("", []);
+  }
   /** Reserva de repasse na mesma transação que confere o disponível; idempotente por requestKey (escopo §6). */
   async reserveReferralPayout(input, requestKey, actor = systemActor) {
     const data = this.adminFields(input);
@@ -2180,6 +2184,13 @@ function financialCsv(report) {
   const headings = ["Atendente", "In\xEDcio", "Fim", "Vendas aprovadas", "Faturamento", "Taxas de venda", "Comiss\xE3o ap\xF3s taxas de venda", "ADS", "Ajustes", "Parte do atendente no saque", "Valor gerado para repasse", "Repasses brutos pagos", "PIX l\xEDquido pago", "Taxa total de saque", "Parte BRAVUS no saque", "Lucro BRAVUS", "Movimenta\xE7\xE3o de caixa", "ADS pr\xF3prios do parceiro (controle)", "ADS totais do parceiro (controle)", "Lucro do parceiro ap\xF3s ADS", "ROI do parceiro (%)", "Custo real do gateway"];
   const row = (name, values, marketing) => [text(name), report.start, report.end, values.count, ...["grossCents", "gatewayFeeCents", "commissionCents", "adsCents", "adjustmentsCents", "attendantWithdrawalFeeCents", "netCommissionCents", "paidPayoutCents", "paidPayoutNetCents", "withdrawalGatewayFeeCents", "businessWithdrawalFeeCents", "businessProfitCents", "cashMovementCents"].map((key) => (values[key] / 100).toFixed(2).replace(".", ",")), ...["ownAdsCents", "totalAdsCents", "profitCents"].map((key) => marketing ? (marketing[key] / 100).toFixed(2).replace(".", ",") : ""), marketing?.roiPercent == null ? "" : marketing.roiPercent.toFixed(2).replace(".", ","), ((values.gatewayCostCents ?? values.gatewayFeeCents) / 100).toFixed(2).replace(".", ",")].join(";");
   return "\uFEFF" + [headings.map(text).join(";"), ...report.attendants.map((a) => row(a.attendantName, a, a.marketing)), row("TOTAL", report.totals, report.marketing)].join("\r\n") + "\r\n";
+}
+function referralPayoutsCsv(payouts) {
+  const text = (value) => '"' + (/^[\s]*[=+\-@]/.test(value) ? "'" + value : value).replaceAll('"', '""') + '"';
+  const stateLabel = (state) => state === "confirmed" ? "Pago" : state === "cancelled" ? "Cancelado" : state === "review" ? "Em revis\xE3o" : "Reservado";
+  const cents2 = (value) => (value / 100).toFixed(2).replace(".", ",");
+  const headings = ["Indicador", "Valor", "Estado", "Refer\xEAncia externa", "Comprovante", "Reservado em", "Confirmado em"];
+  return "\uFEFF" + [headings.map(text).join(";"), ...payouts.map((payout) => [text(payout.beneficiaryName), cents2(payout.amountCents), text(stateLabel(payout.state)), text(payout.externalReference ?? ""), text(payout.receiptNote), payout.reservedAt, payout.confirmedAt ?? ""].join(";"))].join("\r\n") + "\r\n";
 }
 
 // server/admin-controls.ts
@@ -2543,7 +2554,10 @@ function createPortalHandler(store, options = {}) {
               if (referralPayoutRoute[2] === "confirm") json(response, 200, await store.confirmReferralPayout(referralPayoutRoute[1], await readJson(request, 4096), actor));
               else json(response, 200, await store.cancelReferralPayout(referralPayoutRoute[1], actor));
             } else if (url.pathname === "/api/admin/referrals/settings" && request.method === "POST") json(response, 200, await store.setReferralPayoutSettings(await readJson(request, 4096), actor));
-            else throw new PortalError(404, "Recurso administrativo n\xE3o encontrado.");
+            else if (url.pathname === "/api/admin/referrals/payouts.csv" && request.method === "GET") {
+              response.writeHead(200, { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="bravus-repasses-indicacao.csv"', "Cache-Control": "private, no-store" });
+              response.end(referralPayoutsCsv(await store.referralPayoutsForExport()));
+            } else throw new PortalError(404, "Recurso administrativo n\xE3o encontrado.");
           } else throw new PortalError(404, "Recurso administrativo n\xE3o encontrado.");
           return;
         }

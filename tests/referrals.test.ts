@@ -573,4 +573,7 @@ test('F4: rotas HTTP de reserva, confirmação, cancelamento e configuração', 
   assert.equal(view.settings.retentionDays, 0);
   assert.equal(view.beneficiaryBalances.length, 1);
   assert.equal(view.beneficiaryBalances[0].balances.paidCents, 2500);
+  const csv = await call('/api/admin/referrals/payouts.csv', adminKey);
+  assert.equal(csv.status, 200, await csv.clone().text());
+  assert.ok((csv.headers.get('content-type') ?? '').includes('text/csv'));
 });

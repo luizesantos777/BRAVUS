@@ -105,6 +105,7 @@ export class AdminClient {
   confirmReferralPayout(id: string, externalReference: string, receiptNote: string) { return this.request<{ payout: ReferralPayoutView; duplicate: boolean }>(`/referrals/payouts/${id}/confirm`, 'POST', { externalReference, receiptNote }); }
   cancelReferralPayout(id: string) { return this.request<{ payout: ReferralPayoutView; duplicate: boolean }>(`/referrals/payouts/${id}/cancel`, 'POST'); }
   setReferralPayoutSettings(input: { retentionDays?: number; paused?: boolean }) { return this.request<ReferralPayoutSettings>('/referrals/settings', 'POST', input); }
+  downloadReferralPayouts() { return this.download('/referrals/payouts.csv', 'bravus-repasses-indicacao.csv'); }
 }
 
 function saveFile(blob: Blob, filename: string) {

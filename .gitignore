@@ -20,3 +20,7 @@ work-e2e-local.log
 preview-*.log
 preview-*.err
 preview-flow.txt
+
+/db
+/db-wal
+/db-shm

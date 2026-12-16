@@ -640,6 +640,17 @@ function receiptExtension(mime) {
   return mime === "application/pdf" ? "pdf" : mime === "image/jpeg" ? "jpg" : mime === "image/webp" ? "webp" : "png";
 }
 
+// src/referral-domain.ts
+var REFERRAL_INVITE_TOKEN_LENGTH = 43;
+var REFERRAL_INVITE_TTL_DAYS = 7;
+function normalizeReferralContact(raw) {
+  const value = raw.trim();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return { kind: "email", normalized: value.toLowerCase() };
+  const digits2 = value.replace(/\D+/g, "");
+  if (digits2.length >= 8 && digits2.length <= 15) return { kind: "phone", normalized: digits2 };
+  return null;
+}
+
 // server/store.ts
 var PortalError = class extends Error {
   status;
@@ -652,6 +663,7 @@ var PortalError = class extends Error {
 };
 var systemActor = { id: "system", name: "Sistema / terminal" };
 var accountHistorySql = ["sales", "costs", "payouts", "batches", "receipts"].map((table) => `EXISTS (SELECT 1 FROM ${table} WHERE attendant_id = a.id)`).join(" OR ");
+var referralHistorySql = `(EXISTS (SELECT 1 FROM referral_invites WHERE referrer_id = a.id) OR EXISTS (SELECT 1 FROM referrals WHERE referrer_id = a.id OR invitee_id = a.id) OR EXISTS (SELECT 1 FROM referral_applications WHERE account_id = a.id))`;
 var approvalNote = "Pagamento confirmado automaticamente pelo checkout.";
 var tokenHash = (token) => createHash("sha256").update(token).digest("hex");
 var invalid = (message) => {
@@ -760,6 +772,31 @@ var PortalStore = class _PortalStore {
       if (!profileColumns.has("gateway_provider")) await store.sql.exec("ALTER TABLE attendants ADD COLUMN gateway_provider TEXT CHECK(gateway_provider IS NULL OR gateway_provider IN ('gestao','poseidon','beehive'))");
       await store.sql.exec("CREATE TABLE IF NOT EXISTS push_subscriptions (endpoint_hash TEXT PRIMARY KEY, attendant_id TEXT NOT NULL REFERENCES attendants(id), subscription TEXT NOT NULL)");
       await store.sql.exec("CREATE TABLE IF NOT EXISTS admin_push_subscriptions (endpoint_hash TEXT PRIMARY KEY, admin_scope TEXT NOT NULL, subscription TEXT NOT NULL)");
+      await store.sql.exec(`CREATE TABLE IF NOT EXISTS referral_invites (
+        id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, referrer_id TEXT NOT NULL REFERENCES attendants(id),
+        created_at TEXT NOT NULL, expires_at TEXT NOT NULL, revoked_at TEXT, consumed_application_id TEXT, created_by TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS referral_applications (
+        id TEXT PRIMARY KEY, invite_id TEXT NOT NULL UNIQUE REFERENCES referral_invites(id),
+        candidate_name TEXT NOT NULL, contact_raw TEXT NOT NULL, contact_normalized TEXT NOT NULL,
+        contact_kind TEXT NOT NULL CHECK(contact_kind IN ('email','phone')), policy_accepted INTEGER NOT NULL,
+        state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','approved','rejected')),
+        submitted_at TEXT NOT NULL, decided_at TEXT, decided_by TEXT, decided_by_name TEXT,
+        reason TEXT NOT NULL DEFAULT '', account_id TEXT
+      );
+      CREATE TABLE IF NOT EXISTS referrals (
+        id TEXT PRIMARY KEY, referrer_id TEXT NOT NULL REFERENCES attendants(id), invitee_id TEXT NOT NULL UNIQUE REFERENCES attendants(id),
+        invite_id TEXT NOT NULL REFERENCES referral_invites(id), application_id TEXT NOT NULL UNIQUE REFERENCES referral_applications(id),
+        activated_at TEXT NOT NULL, activated_by TEXT, activated_by_name TEXT
+      );
+      CREATE TABLE IF NOT EXISTS referral_pilot_accounts (
+        account_id TEXT PRIMARY KEY REFERENCES attendants(id), enabled INTEGER NOT NULL DEFAULT 1,
+        valid_from TEXT, valid_to TEXT, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS referral_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS referral_invites_referrer ON referral_invites(referrer_id);
+      CREATE INDEX IF NOT EXISTS referral_applications_state ON referral_applications(state);
+      CREATE INDEX IF NOT EXISTS referral_referrer ON referrals(referrer_id);`);
       const columns = new Set((await store.sql.prepare("PRAGMA table_info(checkouts)").all()).map((column) => column.name));
       if (!columns.has("fixed_fee_cents")) await store.sql.exec("ALTER TABLE checkouts ADD COLUMN fixed_fee_cents INTEGER NOT NULL DEFAULT 0 CHECK(fixed_fee_cents >= 0)");
       if (!columns.has("min_amount_cents")) await store.sql.exec("ALTER TABLE checkouts ADD COLUMN min_amount_cents INTEGER NOT NULL DEFAULT 1 CHECK(min_amount_cents > 0)");
@@ -918,7 +955,7 @@ var PortalStore = class _PortalStore {
   }
   async adminDashboard() {
     return this.sql.transaction(async (db) => {
-      const rows2 = await db.prepare(`SELECT id, name, account_kind AS accountKind, COALESCE(checkout_domain_extension,checkout_domain) AS checkoutDomain, gateway_provider AS gatewayProvider, partner_fee_rules AS partnerFeeRules, active, pix_type AS pixType, pix_key AS pixKey, pix_owner AS pixOwner, commission_bps AS commissionBps, created_at AS createdAt, active = 0 AND NOT (${accountHistorySql}) AS canDelete FROM attendants a ORDER BY created_at DESC`).all();
+      const rows2 = await db.prepare(`SELECT id, name, account_kind AS accountKind, COALESCE(checkout_domain_extension,checkout_domain) AS checkoutDomain, gateway_provider AS gatewayProvider, partner_fee_rules AS partnerFeeRules, active, pix_type AS pixType, pix_key AS pixKey, pix_owner AS pixOwner, commission_bps AS commissionBps, created_at AS createdAt, active = 0 AND NOT ((${accountHistorySql}) OR ${referralHistorySql}) AS canDelete FROM attendants a ORDER BY created_at DESC`).all();
       const sales = await db.prepare("SELECT attendant_id AS attendantId, date, status, amount_cents AS amountCents, fee_cents AS feeCents, gateway_cost_cents AS gatewayCostCents, attendant_fee_cents AS attendantFeeCents, commission_bps AS commissionBps, commission_mode AS commissionMode FROM sales").all();
       const payouts = await db.prepare(`SELECT p.id, p.attendant_id AS attendantId, a.name AS attendantName, p.amount_cents AS amountCents, p.withdrawal_fee_cents AS withdrawalFeeCents, p.gateway_fee_cents AS gatewayFeeCents, p.status, p.requested_at AS requestedAt, p.paid_at AS paidAt, p.note, p.pix_type AS pixType, p.pix_key AS pixKey, p.pix_owner AS pixOwner FROM payouts p JOIN attendants a ON a.id = p.attendant_id ORDER BY p.requested_at DESC`).all();
       const costs = await db.prepare("SELECT c.attendant_id AS attendantId, a.name AS attendantName, c.date, c.ads_cents AS adsCents, c.withdrawal_fee_cents AS withdrawalFeeCents FROM costs c JOIN attendants a ON a.id = c.attendant_id ORDER BY c.date DESC, a.name").all();
@@ -1065,10 +1102,10 @@ var PortalStore = class _PortalStore {
   }
   async deleteRevokedAccount(id, actor = systemActor) {
     return this.withTransaction(async (store) => {
-      const before = await store.sql.prepare(`SELECT name, active, account_kind, (${accountHistorySql}) AS hasHistory FROM attendants a WHERE id = ?`).get(id);
+      const before = await store.sql.prepare(`SELECT name, active, account_kind, (((${accountHistorySql}) OR ${referralHistorySql})) AS hasHistory FROM attendants a WHERE id = ?`).get(id);
       if (!before) throw new PortalError(404, "Cadastro n\xE3o encontrado.");
       if (before.active !== 0) throw new PortalError(409, "Revogue o acesso antes de excluir o cadastro.");
-      if (before.hasHistory) throw new PortalError(409, "Este cadastro possui vendas, custos, repasses ou comprovantes. A exclus\xE3o n\xE3o \xE9 permitida para preservar o hist\xF3rico.");
+      if (before.hasHistory) throw new PortalError(409, "Este cadastro possui vendas, custos, repasses, comprovantes ou indica\xE7\xF5es. A exclus\xE3o n\xE3o \xE9 permitida para preservar o hist\xF3rico.");
       await store.sql.prepare("DELETE FROM push_subscriptions WHERE attendant_id = ?").run(id);
       await store.sql.prepare("DELETE FROM attendants WHERE id = ? AND active = 0").run(id);
       await store.sql.prepare("DELETE FROM checkouts WHERE id = ? AND NOT EXISTS (SELECT 1 FROM sales WHERE checkout_id = checkouts.id)").run(exclusiveCheckoutId(id));
@@ -1205,19 +1242,22 @@ var PortalStore = class _PortalStore {
       await store.audit(actor, "checkout.updated", id, current.name, values(current), values({ ...current, name: data.name.trim(), feeBps: fee, fixedFeeCents: fixedFee, minAmountCents: minimum, higherTier }));
     });
   }
+  /** Core account creation shared by the admin flow and referral approval (escopo §3.4). */
+  async insertAttendant(store, name, commissionBps, token, actor, accountKind, contact) {
+    if (await store.sql.prepare("SELECT id FROM attendants WHERE token_hash = ?").get(tokenHash(token))) throw new PortalError(409, "Esse token j\xE1 est\xE1 em uso. Defina outro token para este atendente.");
+    const id = randomUUID2();
+    await store.sql.prepare("INSERT INTO attendants (id, token_hash, name, commission_bps, daily_goal_cents, created_at, account_kind) VALUES (?, ?, ?, ?, 1, ?, ?)").run(id, tokenHash(token), name.trim(), commissionBps, (/* @__PURE__ */ new Date()).toISOString(), accountKind);
+    if (contact) await store.sql.prepare(contact.kind === "email" ? "UPDATE attendants SET email = ? WHERE id = ?" : "UPDATE attendants SET phone = ? WHERE id = ?").run(contact.normalized, id);
+    await store.audit(actor, "attendant.created", id, name.trim(), null, { name: name.trim(), accountKind, commissionBps, active: true });
+    return { id, token };
+  }
   async createAttendant(name, commissionBps, providedToken, actor = systemActor, accountKind = "attendant") {
     if (accountKind !== "attendant" && accountKind !== "partner") invalid("Tipo de conta inv\xE1lido.");
     if (accountKind === "partner") commissionBps = 1e4;
     if (!name.trim() || name.length > 120 || !Number.isInteger(commissionBps) || commissionBps < 0 || commissionBps > 1e4) invalid("Nome e comiss\xE3o s\xE3o obrigat\xF3rios e devem ser v\xE1lidos.");
     const token = providedToken ?? `${accountKind === "partner" ? "par" : "atd"}_${randomBytes(32).toString("base64url")}`;
     if (!/^[A-Za-z0-9_-]{12,160}$/.test(token)) invalid("Token inv\xE1lido.");
-    return this.withTransaction(async (store) => {
-      if (await store.sql.prepare("SELECT id FROM attendants WHERE token_hash = ?").get(tokenHash(token))) throw new PortalError(409, "Esse token j\xE1 est\xE1 em uso. Defina outro token para este atendente.");
-      const id = randomUUID2();
-      await store.sql.prepare("INSERT INTO attendants (id, token_hash, name, commission_bps, daily_goal_cents, created_at, account_kind) VALUES (?, ?, ?, ?, 1, ?, ?)").run(id, tokenHash(token), name.trim(), commissionBps, (/* @__PURE__ */ new Date()).toISOString(), accountKind);
-      await store.audit(actor, "attendant.created", id, name.trim(), null, { name: name.trim(), accountKind, commissionBps, active: true });
-      return { id, token };
-    });
+    return this.withTransaction(async (store) => this.insertAttendant(store, name, commissionBps, token, actor, accountKind));
   }
   async createPartner(name, providedToken, actor = systemActor) {
     return this.createAttendant(name, 1e4, providedToken, actor, "partner");
@@ -1521,6 +1561,229 @@ var PortalStore = class _PortalStore {
       return { id, duplicate: false };
     });
   }
+  // ---- Sistema de Indicação BRAVUS (F2 — escopo §3-§4) ----
+  async referralPilotEnabledValue(store) {
+    const row = await store.sql.prepare("SELECT value FROM referral_settings WHERE key = 'pilot_enabled'").get();
+    return row ? row.value === "1" : false;
+  }
+  async referralPilotState() {
+    const enabled = await this.referralPilotEnabledValue(this);
+    const accounts = (await this.sql.prepare("SELECT p.account_id, a.name, p.enabled, p.valid_from, p.valid_to FROM referral_pilot_accounts p JOIN attendants a ON a.id = p.account_id ORDER BY a.name").all()).map((row) => ({ accountId: String(row.account_id), name: String(row.name), enabled: row.enabled === 1, validFrom: row.valid_from == null ? null : String(row.valid_from), validTo: row.valid_to == null ? null : String(row.valid_to) }));
+    return { enabled, accounts };
+  }
+  async setReferralPilot(input, actor = systemActor) {
+    const data = this.adminFields(input);
+    const pilotEnabled = typeof data.enabled === "boolean" ? data.enabled : invalid("Informe o estado do piloto: ligado ou desligado.");
+    if (data.accounts != null && !Array.isArray(data.accounts)) invalid("Lista de contas do piloto inv\xE1lida.");
+    const accounts = data.accounts ?? [];
+    const before = await this.referralPilotState();
+    return this.withTransaction(async (store) => {
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      await store.sql.prepare("INSERT INTO referral_settings (key, value, updated_at, updated_by) VALUES ('pilot_enabled', ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by").run(pilotEnabled ? "1" : "0", now, actor.name);
+      for (const item of accounts) {
+        if (!item || typeof item !== "object") invalid("Conta do piloto inv\xE1lida.");
+        const accountId = String(item.accountId ?? "");
+        const enabledValue = item.enabled;
+        if (enabledValue !== true && enabledValue !== false) invalid("Informe ligado ou desligado para cada conta do piloto.");
+        if (!accountId || !await store.sql.prepare("SELECT id FROM attendants WHERE id = ?").get(accountId)) throw new PortalError(404, "Conta do piloto n\xE3o encontrada.");
+        await store.sql.prepare("INSERT INTO referral_pilot_accounts (account_id, enabled, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT(account_id) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at, updated_by = excluded.updated_by").run(accountId, enabledValue ? 1 : 0, now, actor.name);
+      }
+      await store.audit(actor, "referral.pilot_updated", "pilot", "Piloto de indica\xE7\xE3o", { enabled: before.enabled, accounts: before.accounts.length }, { enabled: pilotEnabled, accounts: accounts.length });
+      return store.referralPilotState();
+    });
+  }
+  async createReferralInvite(auth) {
+    const profile = await this.profile(auth);
+    const pilot = await this.referralPilotState();
+    if (!pilot.enabled) throw new PortalError(403, "O piloto de indica\xE7\xE3o est\xE1 desligado. A administra\xE7\xE3o precisa lig\xE1-lo para criar convites.");
+    if (!pilot.accounts.some((item) => item.accountId === auth.id && item.enabled)) throw new PortalError(403, "Esta conta ainda n\xE3o est\xE1 habilitada no piloto de indica\xE7\xE3o.");
+    const token = randomBytes(32).toString("base64url");
+    const createdAt = /* @__PURE__ */ new Date();
+    const expiresAt = new Date(createdAt.getTime() + REFERRAL_INVITE_TTL_DAYS * 864e5).toISOString();
+    const id = randomUUID2();
+    const actor = { id: auth.id, name: profile.name };
+    await this.withTransaction(async (store) => {
+      await store.sql.prepare("INSERT INTO referral_invites (id, token_hash, referrer_id, created_at, expires_at, created_by) VALUES (?, ?, ?, ?, ?, ?)").run(id, tokenHash(token), auth.id, createdAt.toISOString(), expiresAt, profile.name);
+      await store.audit(actor, "referral.invite_created", id, profile.name, null, { referrerId: auth.id, expiresAt });
+    });
+    return { id, token, expiresAt };
+  }
+  async referralInviteViews(where, params) {
+    const rows2 = await this.sql.prepare(`SELECT i.id, i.referrer_id, a.name AS referrer_name, i.created_at, i.expires_at, i.revoked_at, i.consumed_application_id,
+      ap.submitted_at AS consumed_at, ap.id AS application_id, ap.state AS application_state, ap.candidate_name
+      FROM referral_invites i JOIN attendants a ON a.id = i.referrer_id
+      LEFT JOIN referral_applications ap ON ap.invite_id = i.id ${where} ORDER BY i.created_at DESC`).all(...params);
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    return rows2.map((row) => {
+      const consumed = row.consumed_application_id != null;
+      const revoked = row.revoked_at != null;
+      const expired = !consumed && !revoked && String(row.expires_at) < now;
+      const state = revoked ? "revoked" : consumed ? "used" : expired ? "expired" : "active";
+      return { id: String(row.id), referrerId: String(row.referrer_id), referrerName: String(row.referrer_name), createdAt: String(row.created_at), expiresAt: String(row.expires_at), revokedAt: row.revoked_at == null ? null : String(row.revoked_at), consumedAt: consumed && row.consumed_at != null ? String(row.consumed_at) : null, state, applicationId: row.application_id == null ? null : String(row.application_id), applicationState: row.application_state == null ? null : row.application_state, candidateName: row.candidate_name == null ? null : String(row.candidate_name) };
+    });
+  }
+  async listReferralInvites(auth) {
+    return this.referralInviteViews("WHERE i.referrer_id = ?", [auth.id]);
+  }
+  async revokeReferralInvite(auth, id) {
+    const profile = await this.profile(auth);
+    return this.withTransaction(async (store) => {
+      const row = await store.sql.prepare("SELECT id, referrer_id, revoked_at, consumed_application_id FROM referral_invites WHERE id = ?").get(id);
+      if (!row || String(row.referrer_id) !== auth.id) throw new PortalError(404, "Convite n\xE3o encontrado.");
+      if (row.revoked_at != null) return { revoked: true };
+      if (row.consumed_application_id != null) throw new PortalError(409, "O convite j\xE1 foi usado por uma solicita\xE7\xE3o e n\xE3o pode ser revogado.");
+      const revokedAt = (/* @__PURE__ */ new Date()).toISOString();
+      await store.sql.prepare("UPDATE referral_invites SET revoked_at = ? WHERE id = ?").run(revokedAt, id);
+      await store.audit({ id: auth.id, name: profile.name }, "referral.invite_revoked", id, profile.name, { revokedAt: null }, { revokedAt });
+      return { revoked: true };
+    });
+  }
+  /** Public validation: format, size, validity and single submission (escopo §3). */
+  async referralInviteByToken(token) {
+    const invalidView = { state: "invalid", referrerName: null, expiresAt: null, applicationState: null, candidateName: null, pilotEnabled: false };
+    if (!new RegExp(`^[A-Za-z0-9_-]{${REFERRAL_INVITE_TOKEN_LENGTH}}$`).test(token)) return invalidView;
+    const row = await this.sql.prepare(`SELECT i.referrer_id, a.name AS referrer_name, i.expires_at, i.revoked_at, i.consumed_application_id,
+      ap.state AS application_state, ap.candidate_name
+      FROM referral_invites i JOIN attendants a ON a.id = i.referrer_id
+      LEFT JOIN referral_applications ap ON ap.invite_id = i.id WHERE i.token_hash = ?`).get(tokenHash(token));
+    if (!row) return invalidView;
+    const pilotEnabled = await this.referralPilotEnabledValue(this);
+    const base = { referrerName: String(row.referrer_name), expiresAt: String(row.expires_at), applicationState: row.application_state == null ? null : row.application_state, candidateName: row.candidate_name == null ? null : String(row.candidate_name), pilotEnabled };
+    if (row.revoked_at != null) return { ...base, state: "revoked" };
+    if (row.consumed_application_id != null) return { ...base, state: "used" };
+    if (String(row.expires_at) < (/* @__PURE__ */ new Date()).toISOString()) return { ...base, state: "expired" };
+    return { ...base, state: "active" };
+  }
+  async submitReferralApplication(token, input) {
+    const data = this.adminFields(input);
+    if (!new RegExp(`^[A-Za-z0-9_-]{${REFERRAL_INVITE_TOKEN_LENGTH}}$`).test(token)) invalid("Convite de indica\xE7\xE3o inv\xE1lido.");
+    if (typeof data.name !== "string" || !data.name.trim() || data.name.trim().length > 120) invalid("Informe o nome completo do candidato.");
+    if (typeof data.contact !== "string") invalid("Informe o contato do candidato.");
+    const contactRaw = data.contact;
+    const contact = normalizeReferralContact(contactRaw) ?? invalid("Contato inv\xE1lido: informe um e-mail ou um telefone com 8 a 15 d\xEDgitos.");
+    if (data.policyAccepted !== true) invalid("Confirme o aceite das condi\xE7\xF5es de uso e de repasse.");
+    const contactKind = contact.kind, contactNormalized = contact.normalized;
+    const candidateName = data.name.trim();
+    return this.withTransaction(async (store) => {
+      const row = await store.sql.prepare(`SELECT i.id, i.referrer_id, i.expires_at, i.revoked_at, i.consumed_application_id, a.name AS referrer_name, a.email, a.phone
+        FROM referral_invites i JOIN attendants a ON a.id = i.referrer_id WHERE i.token_hash = ?`).get(tokenHash(token));
+      if (!row) throw new PortalError(404, "Convite de indica\xE7\xE3o n\xE3o encontrado.");
+      if (row.revoked_at != null) throw new PortalError(409, "Este convite foi revogado. Pe\xE7a um novo convite ao indicador.");
+      if (row.consumed_application_id != null) throw new PortalError(409, "Este convite j\xE1 foi usado. Em novo cadastro, use um novo convite.");
+      if (String(row.expires_at) < (/* @__PURE__ */ new Date()).toISOString()) throw new PortalError(410, "Este convite venceu. Pe\xE7a um novo convite ao indicador.");
+      const referrerContact = [String(row.email ?? ""), String(row.phone ?? "")].map((value) => normalizeReferralContact(value)).find(Boolean);
+      if (referrerContact && referrerContact.normalized === contactNormalized) throw new PortalError(409, "Autoindica\xE7\xE3o n\xE3o permitida: este contato j\xE1 pertence ao indicador.");
+      const id = randomUUID2();
+      await store.sql.prepare(`INSERT INTO referral_applications (id, invite_id, candidate_name, contact_raw, contact_normalized, contact_kind, policy_accepted, state, submitted_at)
+        VALUES (?, ?, ?, ?, ?, ?, 1, 'pending', ?)`).run(id, String(row.id), candidateName, contactRaw, contactNormalized, contactKind, (/* @__PURE__ */ new Date()).toISOString());
+      await store.sql.prepare("UPDATE referral_invites SET consumed_application_id = ? WHERE id = ?").run(id, String(row.id));
+      await store.audit({ id: "public", name: candidateName }, "referral.application_submitted", id, String(row.referrer_name), null, { candidateName, contactKind, referrerId: String(row.referrer_id) });
+      return { applicationId: id, state: "pending" };
+    });
+  }
+  /** Atomic approval: revalidates application, invite, referrer and pilot, then creates
+   *  the account, consumes the invite and fixes the link (escopo §3.4). A second approval
+   *  returns the registered result instead of duplicating anything. */
+  async approveReferralApplication(id, input, actor) {
+    const data = this.adminFields(input ?? {});
+    const accountKind = data.accountKind === void 0 || data.accountKind === "attendant" ? "attendant" : data.accountKind === "partner" ? "partner" : invalid("Tipo de conta inv\xE1lido.");
+    let commissionBps = DEFAULT_COMMISSION_BPS;
+    if (accountKind === "partner") commissionBps = 1e4;
+    else if (data.commission !== void 0) {
+      try {
+        commissionBps = percentageToBps(String(data.commission));
+      } catch (error) {
+        return invalid(error.message);
+      }
+    }
+    return this.withTransaction(async (store) => {
+      const application = await store.sql.prepare("SELECT * FROM referral_applications WHERE id = ?").get(id);
+      if (!application) throw new PortalError(404, "Solicita\xE7\xE3o n\xE3o encontrada.");
+      if (application.state === "approved") {
+        const referral = await store.sql.prepare("SELECT id, invitee_id FROM referrals WHERE application_id = ?").get(id);
+        const invitee = referral ? await store.sql.prepare("SELECT name, account_kind FROM attendants WHERE id = ?").get(String(referral.invitee_id)) : null;
+        return { accountId: String(referral ? referral.invitee_id : application.account_id), accountName: String(invitee?.name ?? application.candidate_name), accountKind: String(invitee?.account_kind ?? accountKind), token: null, referralId: String(referral?.id ?? ""), duplicate: true };
+      }
+      if (application.state !== "pending") throw new PortalError(409, "Solicita\xE7\xE3o j\xE1 recusada. Em novo cadastro, use um novo convite.");
+      const invite = await store.sql.prepare("SELECT * FROM referral_invites WHERE id = ?").get(String(application.invite_id));
+      if (!invite || invite.revoked_at != null || String(invite.consumed_application_id) !== id) throw new PortalError(409, "Convite inv\xE1lido para esta solicita\xE7\xE3o.");
+      if (String(invite.expires_at) < (/* @__PURE__ */ new Date()).toISOString()) throw new PortalError(410, "O convite venceu antes da aprova\xE7\xE3o.");
+      const referrer = await store.sql.prepare("SELECT id, name, active FROM attendants WHERE id = ?").get(String(invite.referrer_id));
+      if (!referrer || referrer.active !== 1) throw new PortalError(409, "O indicador est\xE1 inativo. Reative a conta ou recuse a solicita\xE7\xE3o.");
+      const pilot = await store.referralPilotState();
+      if (!pilot.enabled) throw new PortalError(403, "O piloto de indica\xE7\xE3o est\xE1 desligado.");
+      if (!pilot.accounts.some((item) => item.accountId === String(referrer.id) && item.enabled)) throw new PortalError(403, "O indicador n\xE3o est\xE1 habilitado no piloto.");
+      let ancestorId = String(referrer.id);
+      const seen = /* @__PURE__ */ new Set();
+      let cycle = false;
+      while (ancestorId) {
+        if (seen.has(ancestorId)) {
+          cycle = true;
+          break;
+        }
+        seen.add(ancestorId);
+        const parent = await store.sql.prepare("SELECT referrer_id FROM referrals WHERE invitee_id = ?").get(ancestorId);
+        ancestorId = parent ? String(parent.referrer_id) : null;
+      }
+      if (cycle) throw new PortalError(409, "Ciclo de indica\xE7\xE3o detectado na cadeia do indicador.");
+      const contactKind = String(application.contact_kind) === "phone" ? "phone" : "email";
+      const contactNormalized = String(application.contact_normalized);
+      const duplicate = await store.sql.prepare(`SELECT a.id, a.name FROM attendants a WHERE a.id <> ? AND ((? = 'email' AND a.email <> '' AND LOWER(a.email) = ?) OR (? = 'phone' AND a.phone <> '' AND a.phone = ?))`).get(String(referrer.id), contactKind, contactNormalized, contactKind, contactNormalized);
+      if (duplicate) throw new PortalError(409, "Contato j\xE1 cadastrado: " + String(duplicate.name) + ". Resolva a duplicidade antes de aprovar.");
+      const otherPending = await store.sql.prepare("SELECT ap.id FROM referral_applications ap WHERE ap.id <> ? AND ap.state = 'pending' AND ap.contact_normalized = ?").get(id, contactNormalized);
+      if (otherPending) throw new PortalError(409, "Outra solicita\xE7\xE3o pendente usa o mesmo contato. Resolva a duplicidade antes de aprovar.");
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const created = await store.insertAttendant(store, String(application.candidate_name), commissionBps, `${accountKind === "partner" ? "par" : "atd"}_${randomBytes(32).toString("base64url")}`, actor, accountKind, { kind: contactKind, normalized: contactNormalized });
+      await store.sql.prepare("UPDATE referral_applications SET state = ?, decided_at = ?, decided_by = ?, decided_by_name = ?, reason = ?, account_id = ? WHERE id = ?").run("approved", now, actor.id, actor.name, "", created.id, id);
+      const referralId = randomUUID2();
+      await store.sql.prepare("INSERT INTO referrals (id, referrer_id, invitee_id, invite_id, application_id, activated_at, activated_by, activated_by_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(referralId, String(referrer.id), created.id, String(invite.id), id, now, actor.id, actor.name);
+      await store.audit(actor, "referral.approved", id, String(application.candidate_name), { state: "pending" }, { state: "approved", accountId: created.id, referrerId: String(referrer.id), accountKind, commissionBps });
+      return { accountId: created.id, accountName: String(application.candidate_name), accountKind, token: created.token, referralId, duplicate: false };
+    });
+  }
+  async rejectReferralApplication(id, input, actor) {
+    const data = this.adminFields(input);
+    const reason = typeof data.reason === "string" ? data.reason.trim().slice(0, 500) : "";
+    if (!reason) invalid("Informe o motivo da recusa.");
+    return this.withTransaction(async (store) => {
+      const application = await store.sql.prepare("SELECT id, state, candidate_name FROM referral_applications WHERE id = ?").get(id);
+      if (!application) throw new PortalError(404, "Solicita\xE7\xE3o n\xE3o encontrada.");
+      if (application.state === "rejected") return { rejected: true };
+      if (application.state !== "pending") throw new PortalError(409, "Solicita\xE7\xE3o j\xE1 aprovada.");
+      await store.sql.prepare("UPDATE referral_applications SET state = ?, decided_at = ?, decided_by = ?, decided_by_name = ?, reason = ? WHERE id = ?").run("rejected", (/* @__PURE__ */ new Date()).toISOString(), actor.id, actor.name, reason, id);
+      await store.audit(actor, "referral.rejected", id, String(application.candidate_name), { state: "pending" }, { state: "rejected", reason });
+      return { rejected: true };
+    });
+  }
+  async referralApplications() {
+    const rows2 = await this.sql.prepare(`SELECT ap.id, ap.invite_id, i.referrer_id, a.name AS referrer_name, ap.candidate_name, ap.contact_raw, ap.contact_kind,
+      ap.policy_accepted, ap.state, ap.submitted_at, ap.decided_at, ap.decided_by_name, ap.reason, ap.account_id
+      FROM referral_applications ap JOIN referral_invites i ON i.id = ap.invite_id JOIN attendants a ON a.id = i.referrer_id
+      ORDER BY ap.submitted_at DESC`).all();
+    return rows2.map((row) => ({ id: String(row.id), inviteId: String(row.invite_id), referrerId: String(row.referrer_id), referrerName: String(row.referrer_name), candidateName: String(row.candidate_name), contact: String(row.contact_raw), contactKind: row.contact_kind === "phone" ? "phone" : "email", policyAccepted: row.policy_accepted === 1, state: row.state, submittedAt: String(row.submitted_at), decidedAt: row.decided_at == null ? null : String(row.decided_at), decidedByName: row.decided_by_name == null ? null : String(row.decided_by_name), reason: String(row.reason ?? ""), accountId: row.account_id == null ? null : String(row.account_id) }));
+  }
+  async referralGridRows(where, params) {
+    const rows2 = await this.sql.prepare(`SELECT r.referrer_id, ra.name AS referrer_name, r.invitee_id, ri.name AS invitee_name, ri.active, r.activated_at
+      FROM referrals r JOIN attendants ra ON ra.id = r.referrer_id JOIN attendants ri ON ri.id = r.invitee_id
+      ${where} ORDER BY r.activated_at DESC`).all(...params);
+    return rows2.map((row) => ({ referrerId: String(row.referrer_id), referrerName: String(row.referrer_name), inviteeId: String(row.invitee_id), inviteeName: String(row.invitee_name), inviteeActive: row.active === 1, activatedAt: String(row.activated_at) }));
+  }
+  async referralAdminView(query) {
+    const search = (query.get("q") ?? "").trim();
+    const like = search ? `%${search.toLowerCase()}%` : "";
+    const [pilot, applications, grid, invites] = await Promise.all([
+      this.referralPilotState(),
+      this.referralApplications(),
+      search ? this.referralGridRows("WHERE LOWER(ra.name) LIKE ? OR LOWER(ri.name) LIKE ?", [like, like]) : this.referralGridRows("", []),
+      this.referralInviteViews("", [])
+    ]);
+    return { pilot, applications, grid, invites };
+  }
+  async myReferrals(auth) {
+    const pilot = await this.referralPilotState();
+    const [invites, referrals] = await Promise.all([this.listReferralInvites(auth), this.referralGridRows("WHERE r.referrer_id = ?", [auth.id])]);
+    return { pilotEnabled: pilot.enabled && pilot.accounts.some((item) => item.accountId === auth.id && item.enabled), invites, referrals };
+  }
 };
 
 // src/admin-domain.ts
@@ -1544,7 +1807,13 @@ var auditActions = {
   "partner.sale_tariff_updated": "Venda do parceiro atualizada para 12% + R$ 2,00",
   "partner.gateway_cost_recorded": "Custo do gateway do parceiro registrado",
   "partner.tariff_changed": "Taxa individual do parceiro alterada com vig\xEAncia",
-  "partner.dated_sale_repriced": "Venda atualizada pela taxa individual vigente"
+  "partner.dated_sale_repriced": "Venda atualizada pela taxa individual vigente",
+  "referral.invite_created": "Convite de indica\xE7\xE3o criado",
+  "referral.invite_revoked": "Convite de indica\xE7\xE3o revogado",
+  "referral.application_submitted": "Solicita\xE7\xE3o de indica\xE7\xE3o enviada",
+  "referral.approved": "Indica\xE7\xE3o aprovada",
+  "referral.rejected": "Indica\xE7\xE3o recusada",
+  "referral.pilot_updated": "Piloto de indica\xE7\xE3o atualizado"
 };
 function validateDateRange(start, end) {
   if (!validDate(start) || !validDate(end) || start > end || end > businessToday()) throw new Error("Informe um per\xEDodo v\xE1lido, com in\xEDcio at\xE9 o fim e sem datas futuras.");
@@ -1821,6 +2090,20 @@ function createPortalHandler(store, options = {}) {
           json(response, 200, attendant);
           return;
         }
+        const referralInvitePath = "/api/referrals/invite/";
+        if (url.pathname.startsWith(referralInvitePath)) {
+          const token = url.pathname.slice(referralInvitePath.length);
+          if (!new RegExp(`^[A-Za-z0-9_-]{${REFERRAL_INVITE_TOKEN_LENGTH}}$`).test(token)) throw new PortalError(404, "Convite de indica\xE7\xE3o n\xE3o encontrado.");
+          if (request.method === "GET") {
+            json(response, 200, await store.referralInviteByToken(token));
+            return;
+          }
+          if (request.method === "POST") {
+            json(response, 201, await store.submitReferralApplication(token, await readJson(request, 8192)));
+            return;
+          }
+          throw new PortalError(405, "M\xE9todo n\xE3o permitido.");
+        }
         const identity = request.socket.remoteAddress ?? "unknown";
         const now = Date.now();
         for (const [key, value] of failedAuth) if (now - value.started > 6e4) failedAuth.delete(key);
@@ -1854,6 +2137,8 @@ function createPortalHandler(store, options = {}) {
             throw new PortalError(401, "Chave administrativa inv\xE1lida.");
           }
           const actor = { id: adminHash.toString("hex"), name: "Administrador" };
+          const approveReferralRoute = url.pathname.match(/^\/api\/admin\/referrals\/applications\/([a-f0-9-]{36})\/approve$/);
+          const rejectReferralRoute = url.pathname.match(/^\/api\/admin\/referrals\/applications\/([a-f0-9-]{36})\/reject$/);
           const withdrawalPath = "/api/admin/gateway-withdrawals";
           if (url.pathname === withdrawalPath || url.pathname.startsWith(withdrawalPath + "/")) {
             const withdrawals = options.gatewayWithdrawals;
@@ -1941,6 +2226,12 @@ function createPortalHandler(store, options = {}) {
             if (!input || typeof input.status !== "string" || typeof input.note !== "string") throw new PortalError(400, "Informe o status e a observa\xE7\xE3o do pagamento.");
             await store.markPayout(route[2], input.status, input.note, actor);
             json(response, 200, { saved: true });
+          } else if (url.pathname.startsWith("/api/admin/referrals")) {
+            if (url.pathname === "/api/admin/referrals" && request.method === "GET") json(response, 200, await store.referralAdminView(url.searchParams));
+            else if (url.pathname === "/api/admin/referrals/pilot" && request.method === "POST") json(response, 200, await store.setReferralPilot(await readJson(request, 16384), actor));
+            else if (approveReferralRoute && request.method === "POST") json(response, 200, await store.approveReferralApplication(approveReferralRoute[1], await readJson(request, 4096).catch(() => ({})), actor));
+            else if (rejectReferralRoute && request.method === "POST") json(response, 200, await store.rejectReferralApplication(rejectReferralRoute[1], await readJson(request, 4096), actor));
+            else throw new PortalError(404, "Recurso administrativo n\xE3o encontrado.");
           } else throw new PortalError(404, "Recurso administrativo n\xE3o encontrado.");
           return;
         }
@@ -1984,6 +2275,13 @@ function createPortalHandler(store, options = {}) {
           const receipt = await store.receipt(auth, url.pathname.split("/").at(-1));
           response.writeHead(200, { "Content-Type": receipt.mime, "Content-Length": receipt.bytes.byteLength, "Cache-Control": "private, no-store", "Content-Disposition": `inline; filename="comprovante.${receiptExtension(receipt.mime)}"` });
           response.end(receipt.bytes);
+        } else if (url.pathname.startsWith("/api/referrals/")) {
+          const revokeRoute = url.pathname.match(/^\/api\/referrals\/invites\/([a-f0-9-]{36})\/revoke$/);
+          if (url.pathname === "/api/referrals/me" && request.method === "GET") json(response, 200, await store.myReferrals(auth));
+          else if (url.pathname === "/api/referrals/invites" && request.method === "GET") json(response, 200, { invites: await store.listReferralInvites(auth) });
+          else if (url.pathname === "/api/referrals/invites" && request.method === "POST") json(response, 201, await store.createReferralInvite(auth));
+          else if (revokeRoute && request.method === "POST") json(response, 200, await store.revokeReferralInvite(auth, revokeRoute[1]));
+          else throw new PortalError(404, "Recurso n\xE3o encontrado.");
         } else throw new PortalError(404, "Recurso n\xE3o encontrado.");
         return;
       }

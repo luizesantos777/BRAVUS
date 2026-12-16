@@ -18,6 +18,7 @@ import { financialCsv } from '../src/admin-domain.ts';
 import { receiptExtension } from '../src/receipt-types.ts';
 import { isCheckoutAttendantId } from '../src/checkout-link.ts';
 import { parseCheckoutSaleProof, parseVerifiedCheckoutSale, verifyCheckoutSale, wakeCheckoutSales } from './checkout-sales.ts';
+import { REFERRAL_INVITE_TOKEN_LENGTH } from '../src/referral-domain.ts';
 import type { CheckoutSaleVerifier } from './checkout-sales.ts';
 
 const BODY_LIMIT = 12 * 1024 * 1024;
@@ -97,6 +98,15 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
           json(response, 200, attendant);
           return;
         }
+        // Public referral invite validation and application (escopo §3.2): no session needed.
+        const referralInvitePath = '/api/referrals/invite/';
+        if (url.pathname.startsWith(referralInvitePath)) {
+          const token = url.pathname.slice(referralInvitePath.length);
+          if (!new RegExp(`^[A-Za-z0-9_-]{${REFERRAL_INVITE_TOKEN_LENGTH}}$`).test(token)) throw new PortalError(404, 'Convite de indicação não encontrado.');
+          if (request.method === 'GET') { json(response, 200, await store.referralInviteByToken(token)); return; }
+          if (request.method === 'POST') { json(response, 201, await store.submitReferralApplication(token, await readJson(request, 8192))); return; }
+          throw new PortalError(405, 'Método não permitido.');
+        }
         const identity = request.socket.remoteAddress ?? 'unknown';
         const now = Date.now();
         for (const [key, value] of failedAuth) if (now - value.started > 60_000) failedAuth.delete(key);
@@ -126,6 +136,8 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
             throw new PortalError(401, 'Chave administrativa inválida.');
           }
           const actor = { id: adminHash.toString('hex'), name: 'Administrador' };
+          const approveReferralRoute = url.pathname.match(/^\/api\/admin\/referrals\/applications\/([a-f0-9-]{36})\/approve$/);
+          const rejectReferralRoute = url.pathname.match(/^\/api\/admin\/referrals\/applications\/([a-f0-9-]{36})\/reject$/);
           const withdrawalPath = '/api/admin/gateway-withdrawals';
           if (url.pathname === withdrawalPath || url.pathname.startsWith(withdrawalPath + '/')) {
             const withdrawals = options.gatewayWithdrawals;
@@ -199,6 +211,13 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
             const input = await readJson(request, options.bodyLimit) as { status?: unknown; note?: unknown } | null;
             if (!input || typeof input.status !== 'string' || typeof input.note !== 'string') throw new PortalError(400, 'Informe o status e a observação do pagamento.');
             (await store.markPayout(route[2], input.status as 'paid' | 'cancelled', input.note, actor)); json(response, 200, { saved: true });
+          }
+          else if (url.pathname.startsWith('/api/admin/referrals')) {
+            if (url.pathname === '/api/admin/referrals' && request.method === 'GET') json(response, 200, await store.referralAdminView(url.searchParams));
+            else if (url.pathname === '/api/admin/referrals/pilot' && request.method === 'POST') json(response, 200, await store.setReferralPilot(await readJson(request, 16384), actor));
+            else if (approveReferralRoute && request.method === 'POST') json(response, 200, await store.approveReferralApplication(approveReferralRoute[1], await readJson(request, 4096).catch(() => ({})), actor));
+            else if (rejectReferralRoute && request.method === 'POST') json(response, 200, await store.rejectReferralApplication(rejectReferralRoute[1], await readJson(request, 4096), actor));
+            else throw new PortalError(404, 'Recurso administrativo não encontrado.');
           } else throw new PortalError(404, 'Recurso administrativo não encontrado.');
           return;
         }
@@ -239,7 +258,16 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
           const receipt = (await store.receipt(auth, url.pathname.split('/').at(-1)!));
           response.writeHead(200, { 'Content-Type': receipt.mime, 'Content-Length': receipt.bytes.byteLength, 'Cache-Control': 'private, no-store', 'Content-Disposition': `inline; filename="comprovante.${receiptExtension(receipt.mime)}"` });
           response.end(receipt.bytes);
-        } else throw new PortalError(404, 'Recurso não encontrado.');
+        }
+        else if (url.pathname.startsWith('/api/referrals/')) {
+          const revokeRoute = url.pathname.match(/^\/api\/referrals\/invites\/([a-f0-9-]{36})\/revoke$/);
+          if (url.pathname === '/api/referrals/me' && request.method === 'GET') json(response, 200, await store.myReferrals(auth));
+          else if (url.pathname === '/api/referrals/invites' && request.method === 'GET') json(response, 200, { invites: await store.listReferralInvites(auth) });
+          else if (url.pathname === '/api/referrals/invites' && request.method === 'POST') json(response, 201, await store.createReferralInvite(auth));
+          else if (revokeRoute && request.method === 'POST') json(response, 200, await store.revokeReferralInvite(auth, revokeRoute[1]));
+          else throw new PortalError(404, 'Recurso não encontrado.');
+        }
+        else throw new PortalError(404, 'Recurso não encontrado.');
         return;
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') throw new PortalError(405, 'Método não permitido.');

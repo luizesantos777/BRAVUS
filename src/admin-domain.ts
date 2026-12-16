@@ -17,6 +17,12 @@ export const auditActions = {
   'partner.gateway_cost_recorded': 'Custo do gateway do parceiro registrado',
   'partner.tariff_changed': 'Taxa individual do parceiro alterada com vigência',
   'partner.dated_sale_repriced': 'Venda atualizada pela taxa individual vigente',
+  'referral.invite_created': 'Convite de indicação criado',
+  'referral.invite_revoked': 'Convite de indicação revogado',
+  'referral.application_submitted': 'Solicitação de indicação enviada',
+  'referral.approved': 'Indicação aprovada',
+  'referral.rejected': 'Indicação recusada',
+  'referral.pilot_updated': 'Piloto de indicação atualizado',
 } as const;
 export type AuditAction = keyof typeof auditActions;
 export type AuditValues = Record<string, string | number | boolean | null>;

@@ -8,6 +8,7 @@ import type { AuditPage, BackupRecord, BackupStatus, FinancialReport } from './a
 import { receiptViewFromBlob, receiptViewFromInput } from './receipts.ts';
 import type { ReceiptView } from './receipts.ts';
 import type { GatewayWithdrawal, GatewayWithdrawalProvider, GatewayWithdrawalsView } from './gateway-withdrawal-domain.ts';
+import type { ReferralAdminView, ReferralApproval, ReferralPilotInput, ReferralPilotState } from './referral-domain.ts';
 
 export const adminUnavailable = !import.meta.env.VITE_API_URL && window.location.hostname.endsWith('.github.io');
 
@@ -94,6 +95,10 @@ export class AdminClient {
   setCheckout(id: string, name: string, fee: string, fixedFee: string, minimum: string, higherTier: CheckoutTierInput | null) { return this.request(`/checkouts/${id}`, 'PATCH', { name, fee, fixedFee, minimum, higherTier }); }
   markPayout(id: string, status: 'paid' | 'cancelled', note: string) { return this.request(`/payouts/${id}`, 'PATCH', { status, note }); }
   recordManualPayout(attendantId: string, amount: string, note: string, requestKey: string) { return this.request('/payouts', 'POST', { attendantId, amount, note }, 20_000, { 'Idempotency-Key': requestKey }); }
+  referrals(query = '') { return this.request<ReferralAdminView>('/referrals' + (query ? '?' + query : '')); }
+  setReferralPilot(input: ReferralPilotInput) { return this.request<ReferralPilotState>('/referrals/pilot', 'POST', input); }
+  approveReferral(id: string, input: { accountKind?: AccountKind } = {}) { return this.request<ReferralApproval>(`/referrals/applications/${id}/approve`, 'POST', input); }
+  rejectReferral(id: string, reason: string) { return this.request<{ rejected: true }>(`/referrals/applications/${id}/reject`, 'POST', { reason }); }
 }
 
 function saveFile(blob: Blob, filename: string) {

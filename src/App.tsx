@@ -32,7 +32,7 @@ const MANUAL_SALES_ENABLED = import.meta.env.MODE === 'e2e' && import.meta.env.V
 const MANUAL_PIX_KEY = 'd026e4d9-0a17-4ecf-b2fe-61e0ff386e6f';
 function initialTab(): Tab {
   const value = new URLSearchParams(window.location.search).get('aba');
-  return value === 'perfil' ? 'profile' : value === 'ranking' ? 'ranking' : 'sales';
+  return value === 'perfil' ? 'profile' : value === 'ranking' ? 'ranking' : value === 'indicacoes' ? 'referrals' : 'sales';
 }
 
 function Dialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {

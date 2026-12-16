@@ -1,0 +1,70 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, Copy, Info, Link2, Plus, RefreshCw, UserPlus } from 'lucide-react';
+import type { PortalClient } from './client.ts';
+import type { ReferralInviteCreated, ReferralMyView } from './referral-domain.ts';
+import { referralInviteLink, referralInviteStateLabel } from './referral-domain.ts';
+
+type Notice = { text: string; error?: boolean };
+
+function formatDateTime(iso: string): string {
+  return new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo' }).format(new Date(iso));
+}
+
+/** Tela do participante (escopo §3.1): convites próprios, cópia, revogação e indicados diretos. */
+export default function MinhasIndicacoes({ client, notify }: { client: PortalClient; notify: (notice: Notice) => void }) {
+  const [view, setView] = useState<ReferralMyView | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [created, setCreated] = useState<ReferralInviteCreated | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
+  const load = useCallback(async () => {
+    setLoading(true); setError('');
+    try { const value = await client.referralsMe(); if (mounted.current) setView(value); }
+    catch (cause) { if (mounted.current) setError((cause as Error).message); }
+    finally { if (mounted.current) setLoading(false); }
+  }, [client]);
+  useEffect(() => { void load(); }, [load]);
+  async function createInvite() {
+    setBusy(true);
+    try { const invite = await client.createReferralInvite(); setCreated(invite); await load(); notify({ text: 'Convite criado. Copie o link e envie ao indicado.' }); }
+    catch (cause) { notify({ text: (cause as Error).message, error: true }); }
+    finally { setBusy(false); }
+  }
+  async function revoke(id: string) {
+    setBusy(true);
+    try { await client.revokeReferralInvite(id); setCreated(null); await load(); notify({ text: 'Convite revogado.' }); }
+    catch (cause) { notify({ text: (cause as Error).message, error: true }); }
+    finally { setBusy(false); }
+  }
+  async function copy(link: string) {
+    try { await navigator.clipboard.writeText(link); notify({ text: 'Link do convite copiado!' }); }
+    catch { notify({ text: 'Não foi possível copiar neste navegador.', error: true }); }
+  }
+  const createdLink = created ? referralInviteLink(created.token) : '';
+  return <section className="panel">
+    <div className="section-title"><UserPlus size={17} /><h2>MINHAS INDICAÇÕES</h2>
+      <button className="icon-button refresh-button" aria-label="Atualizar indicações" disabled={loading} onClick={() => void load()}><RefreshCw size={14} className={loading ? 'spin' : ''} /></button>
+    </div>
+    <p className="section-description">Convide uma pessoa para vender na BRAVUS. Cada convite é de uso único e vence em 7 dias; após a aprovação da administração, o indicado fica vinculado a você na grade.</p>
+    {error && <div className="form-error" role="alert"><AlertCircle size={14} />{error}</div>}
+    {view && !view.pilotEnabled && <div className="pending-sales-notice" role="status"><Info size={15} /><span>O piloto de indicação está desligado. A administração precisa habilitar esta conta para criar convites.</span></div>}
+    <div className="sales-actions"><button type="button" className="button primary" disabled={busy || !view?.pilotEnabled} onClick={() => void createInvite()}><Plus size={15} />Criar convite</button></div>
+    {created && <section className="checkout-card" aria-labelledby="referral-link-title">
+      <div className="checkout-heading"><Link2 size={17} /><div><h3 id="referral-link-title">Link do convite</h3><p>Exibido uma única vez. Copie e envie ao indicado — o link não será mostrado novamente.</p></div></div>
+      <div className="checkout-controls"><label className="sr-only" htmlFor="referral-link">Link do convite de indicação</label><input id="referral-link" readOnly value={createdLink} spellCheck={false} onFocus={event => event.currentTarget.select()} /><button type="button" className="button secondary" onClick={() => void copy(createdLink)}><Copy size={14} />Copiar link</button></div>
+      <small className="checkout-limit">Vence em {formatDateTime(created.expiresAt)}.</small>
+    </section>}
+    {view && <>
+      <h3 className="referral-heading">Convites ({view.invites.length})</h3>
+      {view.invites.length ? <div className="table-scroll"><table><thead><tr><th>Criado em</th><th>Vence em</th><th>Estado</th><th>Candidato</th><th>Ação</th></tr></thead><tbody>
+        {view.invites.map(invite => <tr key={invite.id}><td>{formatDateTime(invite.createdAt)}</td><td>{formatDateTime(invite.expiresAt)}</td><td><span className={`sale-status ${invite.state === 'active' || invite.state === 'used' ? 'approved' : 'rejected'}`}>{referralInviteStateLabel(invite.state)}</span></td><td>{invite.candidateName ?? '—'}</td><td>{invite.state === 'active' ? <button type="button" className="button secondary" disabled={busy} onClick={() => void revoke(invite.id)}>Revogar</button> : '—'}</td></tr>)}
+      </tbody></table></div> : <div className="empty"><Link2 size={24} /><h3>Nenhum convite</h3><p>Crie um convite para começar a indicar.</p></div>}
+      <h3 className="referral-heading">Meus indicados diretos ({view.referrals.length})</h3>
+      {view.referrals.length ? <div className="table-scroll"><table><thead><tr><th>Indicado</th><th>Situação</th><th>Vínculo desde</th></tr></thead><tbody>
+        {view.referrals.map(row => <tr key={row.inviteeId}><td>{row.inviteeName}</td><td><span className={`sale-status ${row.inviteeActive ? 'approved' : 'rejected'}`}>{row.inviteeActive ? 'Ativo' : 'Inativo'}</span></td><td>{formatDateTime(row.activatedAt)}</td></tr>)}
+      </tbody></table></div> : <div className="empty"><UserPlus size={24} /><h3>Nenhum indicado direto</h3><p>Os indicados aprovados pela administração aparecerão aqui.</p></div>}
+    </>}
+  </section>;
+}

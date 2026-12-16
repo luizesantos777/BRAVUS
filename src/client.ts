@@ -6,6 +6,7 @@ import type { DemoData, PartnerAdsCost, Period, Portal, Profile, RankingEntry, S
 import { receiptViewFromBlob, receiptViewFromInput } from './receipts.ts';
 import type { ReceiptView } from './receipts.ts';
 import { isPdfReceipt, RECEIPT_MIMES } from './receipt-types.ts';
+import type { ReferralInviteCreated, ReferralMyView } from './referral-domain.ts';
 
 export class ApiError extends Error { status: number; constructor(message: string, status = 0) { super(message); this.status = status; } }
 export function currentToken() {
@@ -95,6 +96,18 @@ export class PortalClient {
   }
   partnerAds(date: string) { return this.request<PartnerAdsCost>(`/partner/ads?date=${encodeURIComponent(date)}`); }
   savePartnerAds(date: string, ads: string) { return this.request<PartnerAdsCost>('/partner/ads', { method: 'POST', body: JSON.stringify({ date, ads }) }); }
+  async referralsMe(): Promise<ReferralMyView> {
+    if (this.isDemo) return { pilotEnabled: false, invites: [], referrals: [] };
+    return this.request('/referrals/me');
+  }
+  createReferralInvite(): Promise<ReferralInviteCreated> {
+    if (this.isDemo) return Promise.reject(new ApiError('As indicações ficam disponíveis no acesso por token.'));
+    return this.request('/referrals/invites', { method: 'POST' });
+  }
+  revokeReferralInvite(id: string): Promise<{ revoked: true }> {
+    if (this.isDemo) return Promise.reject(new ApiError('As indicações ficam disponíveis no acesso por token.'));
+    return this.request(`/referrals/invites/${encodeURIComponent(id)}/revoke`, { method: 'POST' });
+  }
   async ranking(period: RankingPeriod = 'last30', start = '', end = ''): Promise<RankingEntry[]> {
     this.reloadDemo();
     const range = rankingRange(period, businessToday(), start, end), query = new URLSearchParams({ period });

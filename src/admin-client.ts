@@ -8,7 +8,7 @@ import type { AuditPage, BackupRecord, BackupStatus, FinancialReport } from './a
 import { receiptViewFromBlob, receiptViewFromInput } from './receipts.ts';
 import type { ReceiptView } from './receipts.ts';
 import type { GatewayWithdrawal, GatewayWithdrawalProvider, GatewayWithdrawalsView } from './gateway-withdrawal-domain.ts';
-import type { ReferralAdminView, ReferralApproval, ReferralPilotInput, ReferralPilotState, ReferralRuleState } from './referral-domain.ts';
+import type { ReferralAdminView, ReferralApproval, ReferralPilotInput, ReferralPilotState, ReferralPayoutSettings, ReferralPayoutView, ReferralRuleState } from './referral-domain.ts';
 
 export const adminUnavailable = !import.meta.env.VITE_API_URL && window.location.hostname.endsWith('.github.io');
 
@@ -101,6 +101,10 @@ export class AdminClient {
   rejectReferral(id: string, reason: string) { return this.request<{ rejected: true }>(`/referrals/applications/${id}/reject`, 'POST', { reason }); }
   publishReferralRule(input: { rate: string; validFrom?: string }) { return this.request<ReferralRuleState>('/referrals/rules', 'POST', input); }
   refundSale(id: string, amount: string, note: string) { return this.request<{ refunded: true; duplicate: boolean }>(`/sales/${id}/refund`, 'POST', { amount, note }); }
+  reserveReferralPayout(beneficiaryId: string, amount: string, requestKey: string) { return this.request<{ payout: ReferralPayoutView; duplicate: boolean }>('/referrals/payouts', 'POST', { beneficiaryId, amount, requestKey }, 20_000, { 'Idempotency-Key': requestKey }); }
+  confirmReferralPayout(id: string, externalReference: string, receiptNote: string) { return this.request<{ payout: ReferralPayoutView; duplicate: boolean }>(`/referrals/payouts/${id}/confirm`, 'POST', { externalReference, receiptNote }); }
+  cancelReferralPayout(id: string) { return this.request<{ payout: ReferralPayoutView; duplicate: boolean }>(`/referrals/payouts/${id}/cancel`, 'POST'); }
+  setReferralPayoutSettings(input: { retentionDays?: number; paused?: boolean }) { return this.request<ReferralPayoutSettings>('/referrals/settings', 'POST', input); }
 }
 
 function saveFile(blob: Blob, filename: string) {

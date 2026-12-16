@@ -401,3 +401,176 @@ test('F3: rotas HTTP publicam a taxa e registram o estorno', async t => {
   const my = await store.myReferrals({ id: ana.id });
   assert.equal(my.balanceCents, 2000);
 });
+// ---- F4 — repasse, reserva e conciliação (escopo §6) ----
+const f4Actor = { id: 'admin-f4', name: 'Administração F4' };
+
+/** Piloto ligado + vínculo Ana→Bruno + taxa 5% vigente; retorna o fixture com brunoId. */
+async function f4Setup(t: TestContext) {
+  const fixture = await linkBruno(t);
+  await fixture.store.publishReferralRule({ rate: '5', validFrom: '2026-12-01' }, f4Actor);
+  return fixture;
+}
+
+test('F4: repasse do saldo passa de disponível para reservado e pago com comprovante', async t => {
+  const { store, ana, brunoId } = await f4Setup(t);
+  const sale = await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  await store.refundSale(sale.saleId, { amount: '100,00', note: 'Estorno' }, f4Actor);
+  let balances = await store.referralBalances(ana.id);
+  assert.equal(balances.netCreditedCents, 2000);
+  assert.equal(balances.availableCents, 2000);
+  assert.equal(balances.retainedCents, 0);
+  const reserved = await store.reserveReferralPayout({ beneficiaryId: ana.id, amount: '20,00' }, 'f4-reserve-1', f4Actor);
+  assert.equal(reserved.duplicate, false);
+  assert.equal(reserved.payout.state, 'reserved');
+  balances = await store.referralBalances(ana.id);
+  assert.equal(balances.reservedCents, 2000);
+  assert.equal(balances.availableCents, 0);
+  const confirmed = await store.confirmReferralPayout(reserved.payout.id, { externalReference: 'EXT-F4-0001', receiptNote: 'PIX fictício R$ 20,00' }, f4Actor);
+  assert.equal(confirmed.duplicate, false);
+  assert.equal(confirmed.payout.state, 'confirmed');
+  assert.equal(confirmed.payout.externalReference, 'EXT-F4-0001');
+  balances = await store.referralBalances(ana.id);
+  assert.equal(balances.paidCents, 2000);
+  assert.equal(balances.availableCents, 0);
+  const myView = await store.myReferrals({ id: ana.id });
+  assert.equal(myView.payouts.length, 1);
+  assert.equal(myView.payouts[0].state, 'confirmed');
+});
+
+test('F4: retenção mantém o crédito em reserva até o prazo e libera depois', async t => {
+  const { store, ana, brunoId } = await f4Setup(t);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  await store.setReferralPayoutSettings({ retentionDays: 30 }, f4Actor);
+  let balances = await store.referralBalances(ana.id);
+  assert.equal(balances.retainedCents, 2500);
+  assert.equal(balances.availableCents, 0);
+  await store.setReferralPayoutSettings({ retentionDays: 0 }, f4Actor);
+  balances = await store.referralBalances(ana.id);
+  assert.equal(balances.retainedCents, 0);
+  assert.equal(balances.availableCents, 2500);
+});
+
+test('F4: duas reservas simultâneas com a mesma chave criam uma única reserva', async t => {
+  const { store, ana, brunoId } = await f4Setup(t);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  const results = await Promise.all([
+    store.reserveReferralPayout({ beneficiaryId: ana.id, amount: '20,00' }, 'f4-concurrent', f4Actor),
+    store.reserveReferralPayout({ beneficiaryId: ana.id, amount: '20,00' }, 'f4-concurrent', f4Actor),
+  ]);
+  assert.deepEqual(results.map(item => item.duplicate).sort(), [false, true]);
+  assert.equal(results[0].payout.id, results[1].payout.id);
+  assert.equal((await store.referralBalances(ana.id)).reservedCents, 2000);
+});
+
+test('F4: reserva acima do disponível cria conflito e não consome o saldo', async t => {
+  const { store, ana, brunoId } = await f4Setup(t);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  await assert.rejects(() => store.reserveReferralPayout({ beneficiaryId: ana.id, amount: '50,00' }, 'f4-too-big', f4Actor), /Saldo disponível/);
+  const balances = await store.referralBalances(ana.id);
+  assert.equal(balances.reservedCents, 0);
+  assert.equal(balances.availableCents, 2500);
+});
+
+test('F4: confirmar duas vezes devolve o mesmo resultado e a referência externa é única', async t => {
+  const { store, ana, brunoId } = await f4Setup(t);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  const first = await store.reserveReferralPayout({ beneficiaryId: ana.id, amount: '25,00' }, 'f4-confirm-1', f4Actor);
+  const confirmed = await store.confirmReferralPayout(first.payout.id, { externalReference: 'EXT-F4-0002', receiptNote: 'Comprovante' }, f4Actor);
+  assert.equal(confirmed.duplicate, false);
+  const again = await store.confirmReferralPayout(first.payout.id, { externalReference: 'EXT-F4-0002', receiptNote: 'Comprovante' }, f4Actor);
+  assert.equal(again.duplicate, true);
+  assert.equal(again.payout.id, confirmed.payout.id);
+  await assert.rejects(() => store.confirmReferralPayout(first.payout.id, { externalReference: 'EXT-F4-OUTRO' }, f4Actor), /outra referência externa/);
+});
+
+test('F4: cancelar reserva libera o saldo uma única vez', async t => {
+  const { store, ana, brunoId } = await f4Setup(t);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  const reserved = await store.reserveReferralPayout({ beneficiaryId: ana.id, amount: '25,00' }, 'f4-cancel-1', f4Actor);
+  assert.equal((await store.referralBalances(ana.id)).reservedCents, 2500);
+  const cancelled = await store.cancelReferralPayout(reserved.payout.id, f4Actor);
+  assert.equal(cancelled.duplicate, false);
+  assert.equal(cancelled.payout.state, 'cancelled');
+  let balances = await store.referralBalances(ana.id);
+  assert.equal(balances.reservedCents, 0);
+  assert.equal(balances.availableCents, 2500);
+  const again = await store.cancelReferralPayout(reserved.payout.id, f4Actor);
+  assert.equal(again.duplicate, true);
+  balances = await store.referralBalances(ana.id);
+  assert.equal(balances.availableCents, 2500);
+});
+
+test('F4: estorno antes da confirmação devolve a reserva à revisão', async t => {
+  const { store, ana, brunoId } = await f4Setup(t);
+  const sale = await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  const reserved = await store.reserveReferralPayout({ beneficiaryId: ana.id, amount: '25,00' }, 'f4-review-1', f4Actor);
+  await store.refundSale(sale.saleId, { amount: '100,00', note: 'Estorno antes da confirmação' }, f4Actor);
+  assert.equal((await store.referralBalances(ana.id)).reservedCents, 2500);
+  assert.equal((await store.myReferrals({ id: ana.id })).payouts[0].state, 'review');
+  const confirmed = await store.confirmReferralPayout(reserved.payout.id, { externalReference: 'EXT-F4-0003' }, f4Actor);
+  assert.equal(confirmed.payout.state, 'confirmed');
+});
+
+test('F4: estorno após o repasse registra ajuste a compensar', async t => {
+  const { store, ana, brunoId } = await f4Setup(t);
+  const sale = await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  const reserved = await store.reserveReferralPayout({ beneficiaryId: ana.id, amount: '25,00' }, 'f4-comp-1', f4Actor);
+  await store.confirmReferralPayout(reserved.payout.id, { externalReference: 'EXT-F4-0004', receiptNote: 'PIX fictício' }, f4Actor);
+  await store.refundSale(sale.saleId, { amount: '100,00', note: 'Estorno após o repasse' }, f4Actor);
+  const balances = await store.referralBalances(ana.id);
+  assert.equal(balances.paidCents, 2500);
+  assert.equal(balances.compensateCents, 500);
+  assert.equal(balances.netCreditedCents, 2000);
+  assert.equal(balances.availableCents, 0);
+});
+
+test('F4: pausa bloqueia convites e novos créditos mantendo repasses abertos e o histórico', async t => {
+  const { store, ana, brunoId } = await f4Setup(t);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  const reserved = await store.reserveReferralPayout({ beneficiaryId: ana.id, amount: '25,00' }, 'f4-pause-1', f4Actor);
+  await store.setReferralPayoutSettings({ paused: true }, f4Actor);
+  await assert.rejects(() => store.createReferralInvite({ id: ana.id }), /pausado/);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T16:00:00.000Z', orderId: randomUUID() });
+  const my = await store.myReferrals({ id: ana.id });
+  assert.equal(my.balances.netCreditedCents, 2500);
+  assert.ok(my.earnings.some(item => item.kind === 'credit' && item.status === 'review'));
+  const confirmed = await store.confirmReferralPayout(reserved.payout.id, { externalReference: 'EXT-F4-0005' }, f4Actor);
+  assert.equal(confirmed.payout.state, 'confirmed');
+});
+
+test('F4: extrato de outra conta não expõe saldo nem repasse de Ana', async t => {
+  const { store, ana, brunoId } = await f4Setup(t);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  await store.reserveReferralPayout({ beneficiaryId: ana.id, amount: '25,00' }, 'f4-perm-1', f4Actor);
+  const anaView = await store.myReferrals({ id: ana.id });
+  const brunoView = await store.myReferrals({ id: brunoId });
+  assert.equal(anaView.balances.netCreditedCents, 2500);
+  assert.equal(anaView.payouts.length, 1);
+  assert.equal(brunoView.balances.netCreditedCents, 0);
+  assert.equal(brunoView.balances.availableCents, 0);
+  assert.deepEqual(brunoView.payouts, []);
+  assert.deepEqual(brunoView.earnings, []);
+});
+
+test('F4: rotas HTTP de reserva, confirmação, cancelamento e configuração', async t => {
+  const { store, call, ana, brunoId } = await f4Setup(t);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  const settings = await call('/api/admin/referrals/settings', adminKey, { method: 'POST', body: JSON.stringify({ retentionDays: 0 }) });
+  assert.equal(settings.status, 200, await settings.clone().text());
+  const first = await call('/api/admin/referrals/payouts', adminKey, { method: 'POST', body: JSON.stringify({ beneficiaryId: ana.id, amount: '25,00', requestKey: 'f4-http-1' }) });
+  assert.equal(first.status, 201, await first.clone().text());
+  const firstBody = await first.json() as { payout: { id: string } };
+  const cancelled = await call(`/api/admin/referrals/payouts/${firstBody.payout.id}/cancel`, adminKey, { method: 'POST', body: '{}' });
+  assert.equal(cancelled.status, 200, await cancelled.clone().text());
+  const second = await call('/api/admin/referrals/payouts', adminKey, { method: 'POST', body: JSON.stringify({ beneficiaryId: ana.id, amount: '25,00', requestKey: 'f4-http-2' }) });
+  assert.equal(second.status, 201, await second.clone().text());
+  const secondBody = await second.json() as { payout: { id: string } };
+  const confirmed = await call(`/api/admin/referrals/payouts/${secondBody.payout.id}/confirm`, adminKey, { method: 'POST', body: JSON.stringify({ externalReference: 'EXT-F4-HTTP', receiptNote: 'PIX fictício' }) });
+  assert.equal(confirmed.status, 200, await confirmed.clone().text());
+  const view = await adminView(call);
+  assert.equal(view.payouts.length, 2);
+  assert.equal(view.payouts.find(item => item.state === 'confirmed')?.externalReference, 'EXT-F4-HTTP');
+  assert.equal(view.settings.retentionDays, 0);
+  assert.equal(view.beneficiaryBalances.length, 1);
+  assert.equal(view.beneficiaryBalances[0].balances.paidCents, 2500);
+});

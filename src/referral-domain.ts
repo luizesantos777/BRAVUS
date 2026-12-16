@@ -75,6 +75,9 @@ export interface ReferralAdminView {
   grid: ReferralGridRow[];
   invites: ReferralInviteView[];
   ruleState: ReferralRuleState;
+  payouts: ReferralPayoutView[];
+  settings: ReferralPayoutSettings;
+  beneficiaryBalances: ReferralBeneficiaryBalance[];
 }
 
 export type ReferralEarningKind = 'credit' | 'refund' | 'cancellation';
@@ -101,11 +104,47 @@ export interface ReferralEarningView {
 export interface ReferralRuleView { id: string; rateBps: number; validFrom: string; actorName: string; createdAt: string; }
 export interface ReferralRuleState { rules: ReferralRuleView[]; currentRateBps: number | null; }
 
+/** Estado de um repasse de indicação (escopo §6): reserva → confirmação ou cancelamento. */
+export type ReferralPayoutState = 'reserved' | 'review' | 'confirmed' | 'cancelled';
+
+/** Saldos do indicador em centavos (escopo §6): retenção, disponível, reservado, pago e ajuste a compensar. */
+export interface ReferralBalances {
+  retainedCents: number;
+  availableCents: number;
+  reservedCents: number;
+  paidCents: number;
+  compensateCents: number;
+  netCreditedCents: number;
+}
+
+/** Repasse de indicação: reserva constituída pela administração e confirmada com referência externa e comprovante. */
+export interface ReferralPayoutView {
+  id: string;
+  beneficiaryId: string;
+  beneficiaryName: string;
+  amountCents: number;
+  state: ReferralPayoutState;
+  externalReference: string | null;
+  receiptNote: string;
+  reservedAt: string;
+  confirmedAt: string | null;
+  cancelledAt: string | null;
+  note: string;
+}
+
+/** Configuração de repasse do piloto: prazo de retenção (dias) e pausa de entradas e novos créditos. */
+export interface ReferralPayoutSettings { retentionDays: number; paused: boolean }
+
+/** Saldo de um indicador beneficiário, para a tela administrativa de repasse (escopo §6). */
+export interface ReferralBeneficiaryBalance { beneficiaryId: string; beneficiaryName: string; balances: ReferralBalances }
+
 export interface ReferralMyView {
   pilotEnabled: boolean;
   invites: ReferralInviteView[];
   referrals: ReferralGridRow[];
   earnings: ReferralEarningView[];
+  payouts: ReferralPayoutView[];
+  balances: ReferralBalances;
   balanceCents: number;
   currentRateBps: number | null;
 }
@@ -159,4 +198,8 @@ export function saoPauloCivilDay(isoUtc: string): string {
 
 export function referralRuleLabel(rateBps: number): string {
   return new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 2 }).format(rateBps / 100) + '%';
+}
+
+export function referralPayoutStateLabel(state: ReferralPayoutState): string {
+  return state === 'reserved' ? 'Reservado' : state === 'review' ? 'Em revisão' : state === 'confirmed' ? 'Pago' : 'Cancelado';
 }

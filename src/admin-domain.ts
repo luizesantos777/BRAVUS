@@ -27,6 +27,11 @@ export const auditActions = {
   'referral.credited': 'Crédito de indicação lançado',
   'referral.refund_recorded': 'Estorno de indicação registrado',
   'referral.reversed': 'Crédito de indicação revertido',
+  'referral.payout_reserved': 'Reserva de repasse de indicação criada',
+  'referral.payout_confirmed': 'Repasse de indicação confirmado',
+  'referral.payout_cancelled': 'Reserva de repasse de indicação cancelada',
+  'referral.payout_reviewed': 'Reserva de repasse devolvida à revisão',
+  'referral.payout_settings_updated': 'Configuração de repasse de indicação atualizada',
 } as const;
 export type AuditAction = keyof typeof auditActions;
 export type AuditValues = Record<string, string | number | boolean | null>;

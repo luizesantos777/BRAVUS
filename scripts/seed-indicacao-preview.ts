@@ -29,6 +29,14 @@ await store.adminSetCheckout('main', { name: 'Checkout principal', fee: '0', fix
 const sale = await store.recordCheckoutSale({ orderId: randomUUID(), accountId: approval.accountId, amountCents: 50000, provider: 'beehive', date: businessToday(), time: '12:00', receipt, confirmedAt: '2026-12-16T12:00:00.000Z' });
 await store.refundSale(sale.saleId, { amount: '100,00', note: 'Estorno de demonstração' }, actor);
 
+// F4 — repasse: retenção 0 (liberação imediata), reserva do saldo e confirmação com comprovante fictício.
+await store.setReferralPayoutSettings({ retentionDays: 0, paused: false }, actor);
+const disponivel = await store.referralBalances(ana.id);
+const reserve = await store.reserveReferralPayout({ beneficiaryId: ana.id, amount: '20,00' }, 'seed-reserve-demo', actor);
+const reservado = await store.referralBalances(ana.id);
+const confirm = await store.confirmReferralPayout(reserve.payout.id, { externalReference: 'EXT-SEED-0001', receiptNote: 'PIX fictício R$ 20,00' }, actor);
+const pago = await store.referralBalances(ana.id);
+
 const my = await store.myReferrals({ id: ana.id });
 console.log(JSON.stringify({
   dbPath,
@@ -39,5 +47,7 @@ console.log(JSON.stringify({
   balanceCents: my.balanceCents,
   currentRateBps: my.currentRateBps,
   earnings: my.earnings.map(item => ({ kind: item.kind, status: item.status, amountCents: item.amountCents, rateBps: item.rateBps })),
+  saldo: { disponivel, reservado, pago },
+  repasse: { id: confirm.payout.id, state: confirm.payout.state, externalReference: confirm.payout.externalReference, receiptNote: confirm.payout.receiptNote, amountCents: confirm.payout.amountCents },
 }, null, 2));
 store.close();

@@ -138,6 +138,7 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
           const actor = { id: adminHash.toString('hex'), name: 'Administrador' };
           const approveReferralRoute = url.pathname.match(/^\/api\/admin\/referrals\/applications\/([a-f0-9-]{36})\/approve$/);
           const rejectReferralRoute = url.pathname.match(/^\/api\/admin\/referrals\/applications\/([a-f0-9-]{36})\/reject$/);
+          const referralPayoutRoute = url.pathname.match(/^\/api\/admin\/referrals\/payouts\/([a-f0-9-]{36})\/(confirm|cancel)$/);
           const withdrawalPath = '/api/admin/gateway-withdrawals';
           if (url.pathname === withdrawalPath || url.pathname.startsWith(withdrawalPath + '/')) {
             const withdrawals = options.gatewayWithdrawals;
@@ -219,6 +220,15 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
             else if (url.pathname === '/api/admin/referrals/rules' && request.method === 'POST') json(response, 200, await store.publishReferralRule(await readJson(request, 4096), actor));
             else if (approveReferralRoute && request.method === 'POST') json(response, 200, await store.approveReferralApplication(approveReferralRoute[1], await readJson(request, 4096).catch(() => ({})), actor));
             else if (rejectReferralRoute && request.method === 'POST') json(response, 200, await store.rejectReferralApplication(rejectReferralRoute[1], await readJson(request, 4096), actor));
+            else if (url.pathname === '/api/admin/referrals/payouts' && request.method === 'POST') {
+              const body = await readJson(request, 4096) as { requestKey?: unknown } | null;
+              json(response, 201, await store.reserveReferralPayout(body ?? {}, String(request.headers['idempotency-key'] ?? (body?.requestKey ?? '')), actor));
+            }
+            else if (referralPayoutRoute && request.method === 'POST') {
+              if (referralPayoutRoute[2] === 'confirm') json(response, 200, await store.confirmReferralPayout(referralPayoutRoute[1], await readJson(request, 4096), actor));
+              else json(response, 200, await store.cancelReferralPayout(referralPayoutRoute[1], actor));
+            }
+            else if (url.pathname === '/api/admin/referrals/settings' && request.method === 'POST') json(response, 200, await store.setReferralPayoutSettings(await readJson(request, 4096), actor));
             else throw new PortalError(404, 'Recurso administrativo não encontrado.');
           } else throw new PortalError(404, 'Recurso administrativo não encontrado.');
           return;

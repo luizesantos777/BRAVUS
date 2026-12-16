@@ -97,7 +97,7 @@ export class PortalClient {
   partnerAds(date: string) { return this.request<PartnerAdsCost>(`/partner/ads?date=${encodeURIComponent(date)}`); }
   savePartnerAds(date: string, ads: string) { return this.request<PartnerAdsCost>('/partner/ads', { method: 'POST', body: JSON.stringify({ date, ads }) }); }
   async referralsMe(): Promise<ReferralMyView> {
-    if (this.isDemo) return { pilotEnabled: false, invites: [], referrals: [] };
+    if (this.isDemo) return { pilotEnabled: false, invites: [], referrals: [], earnings: [], balanceCents: 0, currentRateBps: null };
     return this.request('/referrals/me');
   }
   createReferralInvite(): Promise<ReferralInviteCreated> {

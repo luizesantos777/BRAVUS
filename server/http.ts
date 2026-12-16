@@ -182,7 +182,7 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
             else throw new PortalError(404, 'Recurso administrativo não encontrado.');
             return;
           }
-          const route = url.pathname.match(/^\/api\/admin\/(attendants|payouts|checkouts|sales)\/([a-zA-Z0-9_-]+)(?:\/(token|costs|rate|routing|cancel))?$/);
+          const route = url.pathname.match(/^\/api\/admin\/(attendants|payouts|checkouts|sales)\/([a-zA-Z0-9_-]+)(?:\/(token|costs|rate|routing|cancel|refund))?$/);
           if (url.pathname === '/api/admin/dashboard' && request.method === 'GET') {
             if (options.backups && url.searchParams.get('refresh') !== '1') await options.backups.run('daily').catch(() => undefined);
             json(response, 200, (await store.adminDashboard()));
@@ -190,6 +190,7 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
           else if (url.pathname === '/api/admin/sales' && request.method === 'GET') json(response, 200, (await store.adminSales(url.searchParams.get('status') ?? 'pending', url.searchParams.get('attendantId') ?? '', url.searchParams.get('page') ?? '1')));
           else if (route?.[1] === 'sales' && !route[3] && request.method === 'PATCH') json(response, 200, (await store.reviewSale(route[2], await readJson(request, options.bodyLimit), actor)));
           else if (route?.[1] === 'sales' && route[3] === 'cancel' && request.method === 'POST') json(response, 200, await store.cancelSale(route[2], await readJson(request, options.bodyLimit), actor));
+          else if (route?.[1] === 'sales' && route[3] === 'refund' && request.method === 'POST') json(response, 200, await store.refundSale(route[2], await readJson(request, options.bodyLimit), actor));
           else if (url.pathname === '/api/admin/payouts' && request.method === 'POST') json(response, 201, await store.recordManualPayout(await readJson(request, options.bodyLimit), String(request.headers['idempotency-key'] ?? ''), actor));
           else if (/^\/api\/admin\/receipts\/[a-zA-Z0-9-]+$/.test(url.pathname) && request.method === 'GET') {
             const receipt = (await store.adminReceipt(url.pathname.split('/').at(-1)!));
@@ -215,6 +216,7 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
           else if (url.pathname.startsWith('/api/admin/referrals')) {
             if (url.pathname === '/api/admin/referrals' && request.method === 'GET') json(response, 200, await store.referralAdminView(url.searchParams));
             else if (url.pathname === '/api/admin/referrals/pilot' && request.method === 'POST') json(response, 200, await store.setReferralPilot(await readJson(request, 16384), actor));
+            else if (url.pathname === '/api/admin/referrals/rules' && request.method === 'POST') json(response, 200, await store.publishReferralRule(await readJson(request, 4096), actor));
             else if (approveReferralRoute && request.method === 'POST') json(response, 200, await store.approveReferralApplication(approveReferralRoute[1], await readJson(request, 4096).catch(() => ({})), actor));
             else if (rejectReferralRoute && request.method === 'POST') json(response, 200, await store.rejectReferralApplication(rejectReferralRoute[1], await readJson(request, 4096), actor));
             else throw new PortalError(404, 'Recurso administrativo não encontrado.');

@@ -74,12 +74,40 @@ export interface ReferralAdminView {
   applications: ReferralApplicationView[];
   grid: ReferralGridRow[];
   invites: ReferralInviteView[];
+  ruleState: ReferralRuleState;
 }
+
+export type ReferralEarningKind = 'credit' | 'refund' | 'cancellation';
+export type ReferralEarningStatus = 'credited' | 'review';
+
+/** Lançamento do extrato de indicação (escopo §4): crédito original, ajuste de estorno ou reversão. */
+export interface ReferralEarningView {
+  id: string;
+  saleId: string | null;
+  orderId: string | null;
+  inviteeId: string | null;
+  inviteeName: string | null;
+  kind: ReferralEarningKind;
+  amountCents: number;
+  baseCents: number | null;
+  rateBps: number | null;
+  status: ReferralEarningStatus;
+  confirmedAt: string | null;
+  createdAt: string;
+  note: string;
+}
+
+/** Versão publicada da taxa global (escopo §4): dados imutáveis após publicada. */
+export interface ReferralRuleView { id: string; rateBps: number; validFrom: string; actorName: string; createdAt: string; }
+export interface ReferralRuleState { rules: ReferralRuleView[]; currentRateBps: number | null; }
 
 export interface ReferralMyView {
   pilotEnabled: boolean;
   invites: ReferralInviteView[];
   referrals: ReferralGridRow[];
+  earnings: ReferralEarningView[];
+  balanceCents: number;
+  currentRateBps: number | null;
 }
 
 /** Approval result; the account token is shown once, at first approval. */
@@ -117,4 +145,18 @@ export function referralInviteStateLabel(state: ReferralInviteState): string {
 
 export function referralApplicationStateLabel(state: ReferralApplicationState): string {
   return state === 'pending' ? 'Pendente' : state === 'approved' ? 'Aprovada' : 'Recusada';
+}
+
+/** Comissão de indicação em centavos inteiros, meio centavo para cima (escopo §5). */
+export function referralCreditCents(baseCents: number, rateBps: number): number {
+  return Math.floor((baseCents * rateBps + 5000) / 10000);
+}
+
+/** Dia civil America/Sao_Paulo (UTC-3, sem horário de verão) de um instante ISO UTC (escopo §5). */
+export function saoPauloCivilDay(isoUtc: string): string {
+  return new Date(Date.parse(isoUtc) - 3 * 3_600_000).toISOString().slice(0, 10);
+}
+
+export function referralRuleLabel(rateBps: number): string {
+  return new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 2 }).format(rateBps / 100) + '%';
 }

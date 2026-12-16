@@ -16,8 +16,8 @@ import { exclusiveCheckoutId, isExclusiveCheckout, PARTNER_GATEWAY_SEED } from '
 import { applyRequestedPartnerTariff } from './partner-tariff-migration.ts';
 import { isPdfReceipt } from '../src/receipt-types.ts';
 import type { VerifiedCheckoutSale } from './checkout-sales.ts';
-import { normalizeReferralContact, REFERRAL_INVITE_TTL_DAYS, REFERRAL_INVITE_TOKEN_LENGTH } from '../src/referral-domain.ts';
-import type { ReferralAdminView, ReferralApplicationView, ReferralApproval, ReferralGridRow, ReferralInviteCreated, ReferralInviteState, ReferralInviteView, ReferralMyView, ReferralPilotState, ReferralPublicInvite } from '../src/referral-domain.ts';
+import { normalizeReferralContact, referralCreditCents, REFERRAL_INVITE_TTL_DAYS, REFERRAL_INVITE_TOKEN_LENGTH, saoPauloCivilDay } from '../src/referral-domain.ts';
+import type { ReferralAdminView, ReferralApplicationView, ReferralApproval, ReferralEarningView, ReferralGridRow, ReferralInviteCreated, ReferralInviteState, ReferralInviteView, ReferralMyView, ReferralPilotState, ReferralPublicInvite, ReferralRuleState, ReferralRuleView } from '../src/referral-domain.ts';
 
 export class PortalError extends Error {
   readonly status: number;
@@ -175,6 +175,20 @@ export class PortalStore {
         valid_from TEXT, valid_to TEXT, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS referral_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS referral_rules (
+        id TEXT PRIMARY KEY, rate_bps INTEGER NOT NULL CHECK(rate_bps >= 0 AND rate_bps <= 10000),
+        valid_from TEXT NOT NULL, actor_id TEXT, actor_name TEXT NOT NULL, created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS referral_commissions (
+        id TEXT PRIMARY KEY, sale_id TEXT, order_id TEXT, referral_id TEXT NOT NULL,
+        beneficiary_id TEXT NOT NULL REFERENCES attendants(id), invitee_id TEXT,
+        rule_id TEXT, confirmed_at TEXT, base_cents INTEGER, rate_bps INTEGER,
+        kind TEXT NOT NULL CHECK(kind IN ('credit','refund','cancellation')),
+        amount_cents INTEGER NOT NULL, refund_cents INTEGER, status TEXT NOT NULL CHECK(status IN ('credited','review')),
+        idempotency_key TEXT NOT NULL UNIQUE, note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS referral_commissions_beneficiary ON referral_commissions(beneficiary_id, created_at);
+      CREATE INDEX IF NOT EXISTS referral_commissions_sale ON referral_commissions(sale_id);
       CREATE INDEX IF NOT EXISTS referral_invites_referrer ON referral_invites(referrer_id);
       CREATE INDEX IF NOT EXISTS referral_applications_state ON referral_applications(state);
       CREATE INDEX IF NOT EXISTS referral_referrer ON referrals(referrer_id);`));
@@ -425,6 +439,7 @@ export class PortalStore {
       // Keep the sale, receipt and original fee snapshot. The audit record identifies
       // cancellation separately from an initial rejection without rewriting the sales schema.
       await store.audit(actor, 'sale.cancelled', id, String(before.name), { status: String(before.status), note: String(before.review_note), reviewedAt: before.reviewed_at == null ? null : String(before.reviewed_at), amountCents: Number(before.amountCents), commissionCents }, { status: 'rejected', note, cancelledAt, amountCents: Number(before.amountCents), commissionCents: 0 });
+      await store.recordReferralCancellation(id, actor);
       return { saved: true };
     });
   }
@@ -751,6 +766,7 @@ export class PortalStore {
           if (!updated.changes) throw new PortalError(409, 'A venda foi analisada em outra sessão. Atualize a lista antes de sincronizar novamente.');
           const owner = await store.sql.prepare('SELECT name FROM attendants WHERE id = ?').get(sale.accountId);
           await store.audit({ id: 'checkout-sites', name: 'Checkout Lucro Certo Pay' }, 'sale.approved', String(existing.id), String(owner?.name ?? ''), { status: 'pending', note: String(existing.reviewNote) }, { status: 'approved', note: approvalNote, orderId: sale.orderId, provider: sale.provider });
+          await store.recordReferralCredit({ saleId: String(existing.id), orderId: sale.orderId, accountId: sale.accountId, amountCents: sale.amountCents, confirmedAt: sale.confirmedAt });
         }
         return { processed: true, duplicate: true, saleId: String(existing.id) };
       }
@@ -778,6 +794,7 @@ export class PortalStore {
       const actor = { id: 'checkout-sites', name: 'Checkout Lucro Certo Pay' };
       await store.audit(actor, 'sales.submitted', batchId, profile.name, null, { count: 1, amountCents: sale.amountCents, date: sale.date });
       await store.audit(actor, 'sale.approved', saleId, profile.name, null, { status: 'approved', note: approvalNote, orderId: sale.orderId, provider: sale.provider });
+      await store.recordReferralCredit({ saleId, orderId: sale.orderId, accountId: sale.accountId, amountCents: sale.amountCents, confirmedAt: sale.confirmedAt });
       return { processed: true, duplicate: false, saleId };
     });
   }
@@ -1108,17 +1125,115 @@ export class PortalStore {
   async referralAdminView(query: URLSearchParams): Promise<ReferralAdminView> {
     const search = (query.get('q') ?? '').trim();
     const like = search ? `%${search.toLowerCase()}%` : '';
-    const [pilot, applications, grid, invites] = await Promise.all([
+    const [pilot, applications, grid, invites, ruleState] = await Promise.all([
       this.referralPilotState(),
       this.referralApplications(),
       search ? this.referralGridRows('WHERE LOWER(ra.name) LIKE ? OR LOWER(ri.name) LIKE ?', [like, like]) : this.referralGridRows('', []),
       this.referralInviteViews('', []),
+      this.referralRuleState(),
     ]);
-    return { pilot, applications, grid, invites };
+    return { pilot, applications, grid, invites, ruleState };
   }
   async myReferrals(auth: Authenticated): Promise<ReferralMyView> {
     const pilot = await this.referralPilotState();
-    const [invites, referrals] = await Promise.all([this.listReferralInvites(auth), this.referralGridRows('WHERE r.referrer_id = ?', [auth.id])]);
-    return { pilotEnabled: pilot.enabled && pilot.accounts.some(item => item.accountId === auth.id && item.enabled), invites, referrals };
+    const ruleState = await this.referralRuleState();
+    const [invites, referrals, earnings] = await Promise.all([
+      this.listReferralInvites(auth),
+      this.referralGridRows('WHERE r.referrer_id = ?', [auth.id]),
+      this.referralEarnings('WHERE c.beneficiary_id = ?', [auth.id]),
+    ]);
+    const balanceCents = earnings.filter(item => item.status === 'credited').reduce((sum, item) => sum + item.amountCents, 0);
+    return { pilotEnabled: pilot.enabled && pilot.accounts.some(item => item.accountId === auth.id && item.enabled), invites, referrals, earnings, balanceCents, currentRateBps: ruleState.currentRateBps };
+  }
+  private async referralEarnings(where: string, params: SqlValue[]): Promise<ReferralEarningView[]> {
+    const rows = await this.sql.prepare(`SELECT c.id, c.sale_id, c.order_id, c.invitee_id, ri.name AS invitee_name, c.kind, c.amount_cents, c.base_cents, c.rate_bps, c.status, c.confirmed_at, c.created_at, c.note
+      FROM referral_commissions c LEFT JOIN attendants ri ON ri.id = c.invitee_id ${where} ORDER BY c.created_at DESC, c.id DESC`).all(...params);
+    return rows.map(row => ({ id: String(row.id), saleId: row.sale_id == null ? null : String(row.sale_id), orderId: row.order_id == null ? null : String(row.order_id), inviteeId: row.invitee_id == null ? null : String(row.invitee_id), inviteeName: row.invitee_name == null ? null : String(row.invitee_name), kind: row.kind as ReferralEarningView['kind'], amountCents: Number(row.amount_cents), baseCents: row.base_cents == null ? null : Number(row.base_cents), rateBps: row.rate_bps == null ? null : Number(row.rate_bps), status: row.status as ReferralEarningView['status'], confirmedAt: row.confirmed_at == null ? null : String(row.confirmed_at), createdAt: String(row.created_at), note: String(row.note ?? '') }));
+  }
+  /** Regra vigente no dia civil (America/Sao_Paulo) do instante de confirmação (escopo §5). */
+  private async referralRuleAt(confirmedAt: string): Promise<ReferralRuleView | null> {
+    const row = await this.sql.prepare('SELECT id, rate_bps, valid_from, actor_name, created_at FROM referral_rules WHERE valid_from <= ? ORDER BY valid_from DESC, created_at DESC LIMIT 1').get(saoPauloCivilDay(confirmedAt));
+    return row ? { id: String(row.id), rateBps: Number(row.rate_bps), validFrom: String(row.valid_from), actorName: String(row.actor_name), createdAt: String(row.created_at) } : null;
+  }
+  async referralRuleState(): Promise<ReferralRuleState> {
+    const rows = await this.sql.prepare('SELECT id, rate_bps, valid_from, actor_name, created_at FROM referral_rules ORDER BY valid_from DESC, created_at DESC').all();
+    const rules = rows.map(row => ({ id: String(row.id), rateBps: Number(row.rate_bps), validFrom: String(row.valid_from), actorName: String(row.actor_name), createdAt: String(row.created_at) }));
+    const today = businessToday();
+    const current = rules.find(rule => rule.validFrom <= today) ?? null;
+    return { rules, currentRateBps: current ? current.rateBps : null };
+  }
+  /** Publica uma nova versão da taxa global. Versões publicadas são imutáveis (escopo §4). */
+  async publishReferralRule(input: unknown, actor: AuditActor = systemActor): Promise<ReferralRuleState> {
+    const data = this.adminFields(input);
+    if (typeof data.rate !== 'string') invalid('Informe o percentual da taxa de indicação, por exemplo 5.');
+    let rateBps: number;
+    try { rateBps = percentageToBps(data.rate as string); } catch (error) { return invalid((error as Error).message); }
+    if (rateBps < 0 || rateBps > 10000) invalid('A taxa de indicação deve estar entre 0% e 100%.');
+    const validFrom = typeof data.validFrom === 'string' && validDate(data.validFrom) ? data.validFrom : businessToday();
+    const id = randomUUID(), createdAt = new Date().toISOString();
+    await this.withTransaction(async store => {
+      await store.sql.prepare('INSERT INTO referral_rules (id, rate_bps, valid_from, actor_id, actor_name, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, rateBps, validFrom, actor.id, actor.name, createdAt);
+      await store.audit(actor, 'referral.rule_published', id, 'Taxa de indicação', null, { rateBps, validFrom });
+    });
+    return this.referralRuleState();
+  }
+  /** Crédito de indicação na transação da venda: vínculo + regra vigente no instante de confirmação (escopo §5). */
+  private async recordReferralCredit(args: { saleId: string; orderId: string; accountId: string; amountCents: number; confirmedAt?: string }): Promise<void> {
+    const link = await this.sql.prepare('SELECT id, referrer_id FROM referrals WHERE invitee_id = ?').get(args.accountId);
+    if (!link) return;
+    const beneficiaryId = String(link.referrer_id), referralId = String(link.id);
+    const idempotencyKey = `credit:${args.saleId}:${beneficiaryId}`;
+    if (await this.sql.prepare('SELECT id FROM referral_commissions WHERE idempotency_key = ?').get(idempotencyKey)) return;
+    const rate = args.confirmedAt == null ? null : await this.referralRuleAt(args.confirmedAt);
+    const now = new Date().toISOString();
+    if (rate == null) {
+      await this.sql.prepare(`INSERT INTO referral_commissions (id, sale_id, order_id, referral_id, beneficiary_id, invitee_id, rule_id, confirmed_at, base_cents, rate_bps, kind, amount_cents, status, idempotency_key, note, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 'credit', 0, 'review', ?, ?, ?)`)
+        .run(randomUUID(), args.saleId, args.orderId, referralId, beneficiaryId, args.accountId, args.confirmedAt ?? null, args.amountCents, idempotencyKey, args.confirmedAt == null ? 'Prova sem confirmedAt: elegibilidade da indicação em revisão.' : 'Venda anterior à regra vigente: fora do crédito automático.', now);
+      return;
+    }
+    const creditCents = referralCreditCents(args.amountCents, rate.rateBps);
+    await this.sql.prepare(`INSERT INTO referral_commissions (id, sale_id, order_id, referral_id, beneficiary_id, invitee_id, rule_id, confirmed_at, base_cents, rate_bps, kind, amount_cents, status, idempotency_key, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'credit', ?, 'credited', ?, ?, ?)`)
+      .run(randomUUID(), args.saleId, args.orderId, referralId, beneficiaryId, args.accountId, rate.id, args.confirmedAt ?? null, args.amountCents, rate.rateBps, creditCents, idempotencyKey, 'Crédito de indicação lançado na confirmação da venda.', now);
+    await this.audit({ id: 'checkout-sites', name: 'Checkout Lucro Certo Pay' }, 'referral.credited', args.saleId, '', null, { saleId: args.saleId, beneficiaryId, creditCents, rateBps: rate.rateBps });
+  }
+  /** Reversão do crédito no cancelamento, limitada à comissão original e idempotente (escopo §6). */
+  private async recordReferralCancellation(saleId: string, actor: AuditActor): Promise<void> {
+    const idempotencyKey = `cancel:${saleId}`;
+    if (await this.sql.prepare('SELECT id FROM referral_commissions WHERE idempotency_key = ?').get(idempotencyKey)) return;
+    const totals = await this.sql.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS total FROM referral_commissions WHERE sale_id = ? AND kind IN ('credit','refund','cancellation')").get(saleId);
+    const currentTotal = Number(totals?.total ?? 0);
+    if (currentTotal <= 0) return;
+    const credit = await this.sql.prepare("SELECT referral_id, beneficiary_id, invitee_id, order_id FROM referral_commissions WHERE sale_id = ? AND kind = 'credit' ORDER BY created_at LIMIT 1").get(saleId);
+    if (!credit) return;
+    await this.sql.prepare(`INSERT INTO referral_commissions (id, sale_id, order_id, referral_id, beneficiary_id, invitee_id, rule_id, confirmed_at, base_cents, rate_bps, kind, amount_cents, status, idempotency_key, note, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, 'cancellation', ?, 'credited', ?, 'Cancelamento da venda: reversão limitada à comissão original.', ?)`).run(randomUUID(), saleId, credit.order_id == null ? null : String(credit.order_id), String(credit.referral_id), String(credit.beneficiary_id), credit.invitee_id == null ? null : String(credit.invitee_id), -currentTotal, idempotencyKey, new Date().toISOString());
+    await this.audit(actor, 'referral.reversed', saleId, '', null, { saleId, reversalCents: -currentTotal });
+  }
+  /** Estorno administrativo: recalcula o crédito pela regra original e lança apenas a diferença (escopo §6). */
+  async refundSale(id: string, input: unknown, actor: AuditActor = systemActor): Promise<{ refunded: true; duplicate: boolean }> {
+    const data = this.adminFields(input);
+    if (typeof data.amount !== 'string') invalid('Informe o valor estornado da venda.');
+    let amountCents: number;
+    try { amountCents = amountToCents(data.amount as string); } catch (error) { return invalid((error as Error).message); }
+    if (amountCents <= 0) invalid('O estorno deve ser maior que zero.');
+    const note = typeof data.note === 'string' ? data.note.trim().slice(0, 500) : '';
+    const requestKey = typeof data.requestKey === 'string' && data.requestKey.trim() ? data.requestKey.trim() : `refund:${id}:${amountCents}:${note}`;
+    return this.withTransaction(async store => {
+      const sale = await store.sql.prepare('SELECT id, amount_cents AS amountCents FROM sales WHERE id = ?').get(id);
+      if (!sale) throw new PortalError(404, 'Venda não encontrada.');
+      if (await store.sql.prepare('SELECT id FROM referral_commissions WHERE idempotency_key = ?').get(requestKey)) return { refunded: true, duplicate: true };
+      const credit = await store.sql.prepare("SELECT referral_id, beneficiary_id, invitee_id, rule_id, order_id, rate_bps FROM referral_commissions WHERE sale_id = ? AND kind = 'credit' AND status = 'credited' ORDER BY created_at LIMIT 1").get(id);
+      if (!credit || credit.rate_bps == null) throw new PortalError(409, 'Esta venda ainda não tem crédito de indicação confirmado para estornar.');
+      const refundedRows = await store.sql.prepare("SELECT refund_cents FROM referral_commissions WHERE sale_id = ? AND kind = 'refund'").all(id);
+      const refundedSoFar = refundedRows.reduce((sum, row) => sum + Number(row.refund_cents ?? 0), 0);
+      const newBase = Math.max(0, Number(sale.amountCents) - refundedSoFar - amountCents);
+      const rateBps = Number(credit.rate_bps);
+      const newTotalCredit = referralCreditCents(newBase, rateBps);
+      const currentRows = await store.sql.prepare("SELECT amount_cents FROM referral_commissions WHERE sale_id = ? AND kind IN ('credit','refund','cancellation')").all(id);
+      const currentTotal = currentRows.reduce((sum, row) => sum + Number(row.amount_cents), 0);
+      const adjustmentCents = newTotalCredit - currentTotal;
+      await store.sql.prepare(`INSERT INTO referral_commissions (id, sale_id, order_id, referral_id, beneficiary_id, invitee_id, rule_id, confirmed_at, base_cents, rate_bps, kind, amount_cents, refund_cents, status, idempotency_key, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'refund', ?, ?, 'credited', ?, ?, ?)`).run(randomUUID(), id, credit.order_id == null ? null : String(credit.order_id), String(credit.referral_id), String(credit.beneficiary_id), credit.invitee_id == null ? null : String(credit.invitee_id), credit.rule_id == null ? null : String(credit.rule_id), newBase, rateBps, adjustmentCents, amountCents, requestKey, note || 'Estorno registrado pela administração.', new Date().toISOString());
+      await store.audit(actor, 'referral.refund_recorded', id, '', null, { saleId: id, amountCents, adjustmentCents, note });
+      return { refunded: true, duplicate: false };
+    });
   }
 }

@@ -23,6 +23,10 @@ export const auditActions = {
   'referral.approved': 'Indicação aprovada',
   'referral.rejected': 'Indicação recusada',
   'referral.pilot_updated': 'Piloto de indicação atualizado',
+  'referral.rule_published': 'Taxa de indicação publicada',
+  'referral.credited': 'Crédito de indicação lançado',
+  'referral.refund_recorded': 'Estorno de indicação registrado',
+  'referral.reversed': 'Crédito de indicação revertido',
 } as const;
 export type AuditAction = keyof typeof auditActions;
 export type AuditValues = Record<string, string | number | boolean | null>;

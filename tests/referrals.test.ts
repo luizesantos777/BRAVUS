@@ -7,10 +7,13 @@ import type { AddressInfo } from 'node:net';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { createClient } from '@libsql/client';
 import { PortalStore } from '../server/store.ts';
 import { createVercelHandler } from '../server/vercel.ts';
 import { libsqlDatabase } from '../server/turso-database.ts';
+import type { VerifiedCheckoutSale } from '../server/checkout-sales.ts';
+import { businessToday } from '../src/domain.ts';
 import type { ReferralAdminView, ReferralApproval, ReferralMyView, ReferralPublicInvite } from '../src/referral-domain.ts';
 
 const adminKey = 'fixture_referrals_admin_012345678901234567890123456789';
@@ -254,4 +257,147 @@ test('fluxo completo em libSQL persistente entre instâncias', async t => {
   assert.equal(grid.grid.length, 1);
   assert.equal(grid.grid[0].inviteeName, 'Bruno LibSQL');
   assert.equal((await second('/api/portal', approval.token!)).status, 200);
+});
+// ---- F3 — comissão, estorno e repasse (escopo §5-§6) ----
+const f3Actor = { id: 'admin-f3', name: 'Administração F3' };
+const pngReceipt = { name: 'comprovante.png', mime: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' };
+
+/** Liga o piloto, convida Bruno e o aprova (vínculo Ana → Bruno) e.zera a taxa do checkout 'main'. */
+async function linkBruno(t: TestContext) {
+  const fixture = await sqliteFixture(t);
+  await enablePilot(fixture.call, fixture.ana.id);
+  const invite = await createInvite(fixture.call);
+  await applyInvite(fixture.call, invite.token, { name: 'Bruno Indicado', contact: 'bruno-f3@example.com', policyAccepted: true });
+  const view = await adminView(fixture.call);
+  const application = view.applications.find(item => item.candidateName === 'Bruno Indicado');
+  assert.ok(application);
+  const approved = await fixture.call(`/api/admin/referrals/applications/${application.id}/approve`, adminKey, { method: 'POST', body: JSON.stringify({ accountKind: 'attendant' }) });
+  assert.equal(approved.status, 200, await approved.clone().text());
+  const approval = await approved.json() as ReferralApproval;
+  await fixture.store.adminSetCheckout('main', { name: 'Checkout principal', fee: '0', fixedFee: '0', higherTier: null });
+  return { ...fixture, brunoId: approval.accountId };
+}
+
+function recordSale(store: PortalStore, args: { accountId: string; amountCents: number; confirmedAt?: string; orderId?: string }) {
+  const sale: VerifiedCheckoutSale & { accountId: string } = {
+    orderId: args.orderId ?? randomUUID(), accountId: args.accountId, amountCents: args.amountCents,
+    provider: 'beehive', date: businessToday(), time: '12:00', receipt: pngReceipt,
+    ...(args.confirmedAt === undefined ? {} : { confirmedAt: args.confirmedAt }),
+  };
+  return store.recordCheckoutSale(sale);
+}
+
+test('F3: venda confirmada de R$ 500 a 5% credita R$ 25 para Ana; estorno de R$ 100 ajusta −R$ 5 e saldo R$ 20', async t => {
+  const { store, ana, brunoId } = await linkBruno(t);
+  await store.publishReferralRule({ rate: '5', validFrom: '2026-12-01' }, f3Actor);
+  const sale = await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  assert.equal(sale.duplicate, false);
+  let my = await store.myReferrals({ id: ana.id });
+  assert.equal(my.currentRateBps, 500);
+  assert.equal(my.balanceCents, 2500);
+  const credit = my.earnings.find(item => item.kind === 'credit');
+  assert.ok(credit); assert.equal(credit.status, 'credited'); assert.equal(credit.amountCents, 2500); assert.equal(credit.rateBps, 500);
+  const refund = await store.refundSale(sale.saleId, { amount: '100,00', note: 'Estorno parcial' }, f3Actor);
+  assert.equal(refund.duplicate, false);
+  my = await store.myReferrals({ id: ana.id });
+  assert.equal(my.balanceCents, 2000);
+  const adjustment = my.earnings.find(item => item.kind === 'refund');
+  assert.ok(adjustment); assert.equal(adjustment.amountCents, -500);
+});
+
+test('F3: segundo estorno usa o valor acumulado e lança apenas a nova diferença', async t => {
+  const { store, ana, brunoId } = await linkBruno(t);
+  await store.publishReferralRule({ rate: '5', validFrom: '2026-12-01' }, f3Actor);
+  const sale = await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  await store.refundSale(sale.saleId, { amount: '100,00', note: 'Primeiro estorno' }, f3Actor);
+  await store.refundSale(sale.saleId, { amount: '50,00', note: 'Segundo estorno' }, f3Actor);
+  const my = await store.myReferrals({ id: ana.id });
+  // Base acumulada 35000 × 5% = 1750; saldo = 2500 − 500 − 250.
+  assert.equal(my.balanceCents, 1750);
+  const refunds = my.earnings.filter(item => item.kind === 'refund');
+  assert.equal(refunds.length, 2);
+  assert.deepEqual(refunds.map(item => item.amountCents).sort((a, b) => a - b), [-500, -250]);
+});
+
+test('F3: cancelamento da venda aprovada reverte o crédito até zero', async t => {
+  const { store, ana, brunoId } = await linkBruno(t);
+  await store.publishReferralRule({ rate: '5', validFrom: '2026-12-01' }, f3Actor);
+  const sale = await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  await store.cancelSale(sale.saleId, { note: 'Cancelamento total' }, f3Actor);
+  const my = await store.myReferrals({ id: ana.id });
+  assert.equal(my.balanceCents, 0);
+  assert.ok(my.earnings.some(item => item.kind === 'cancellation' && item.amountCents === -2500));
+});
+
+test('F3: reentregar a mesma prova preserva um único crédito', async t => {
+  const { store, ana, brunoId } = await linkBruno(t);
+  await store.publishReferralRule({ rate: '5', validFrom: '2026-12-01' }, f3Actor);
+  const orderId = randomUUID();
+  const first = await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z', orderId });
+  const second = await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z', orderId });
+  assert.equal(second.duplicate, true);
+  assert.equal(second.saleId, first.saleId);
+  const my = await store.myReferrals({ id: ana.id });
+  assert.equal(my.earnings.filter(item => item.kind === 'credit').length, 1);
+  assert.equal(my.balanceCents, 2500);
+});
+
+test('F3: prova sem confirmedAt registra a venda e encaminha a elegibilidade para revisão', async t => {
+  const { store, ana, brunoId } = await linkBruno(t);
+  await store.publishReferralRule({ rate: '5', validFrom: '2026-12-01' }, f3Actor);
+  const orderId = randomUUID();
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, orderId });
+  const my = await store.myReferrals({ id: ana.id });
+  assert.equal(my.balanceCents, 0);
+  assert.ok(my.earnings.some(item => item.kind === 'credit' && item.status === 'review'));
+  // Reentregar a prova sem confirmedAt mantém um único lançamento em revisão.
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, orderId });
+  const again = await store.myReferrals({ id: ana.id });
+  assert.equal(again.earnings.filter(item => item.status === 'review').length, 1);
+});
+
+test('F3: venda com confirmedAt anterior à primeira regra fica fora do crédito automático', async t => {
+  const { store, ana, brunoId } = await linkBruno(t);
+  await store.publishReferralRule({ rate: '5', validFrom: '2026-12-01' }, f3Actor);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-11-01T12:00:00.000Z' });
+  const my = await store.myReferrals({ id: ana.id });
+  assert.equal(my.balanceCents, 0);
+  assert.ok(my.earnings.some(item => item.status === 'review'));
+});
+
+test('F3: alteração de vigência faz cada venda usar a regra do seu instante de confirmação', async t => {
+  const { store, ana, brunoId } = await linkBruno(t);
+  await store.publishReferralRule({ rate: '5', validFrom: '2026-12-01' }, f3Actor);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-10T12:00:00.000Z' });
+  await store.publishReferralRule({ rate: '8', validFrom: '2026-12-12' }, f3Actor);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-13T12:00:00.000Z' });
+  const my = await store.myReferrals({ id: ana.id });
+  const credits = my.earnings.filter(item => item.kind === 'credit' && item.status === 'credited');
+  assert.equal(credits.length, 2);
+  assert.equal(credits.find(item => item.confirmedAt === '2026-12-10T12:00:00.000Z')?.rateBps, 500);
+  assert.equal(credits.find(item => item.confirmedAt === '2026-12-13T12:00:00.000Z')?.rateBps, 800);
+  assert.equal(my.balanceCents, 6500);
+});
+
+test('F3: venda sem vínculo de indicação não gera crédito', async t => {
+  const { store, ana } = await sqliteFixture(t);
+  await store.adminSetCheckout('main', { name: 'Checkout principal', fee: '0', fixedFee: '0', higherTier: null });
+  await store.publishReferralRule({ rate: '5', validFrom: '2026-12-01' }, f3Actor);
+  const outro = await store.createAttendant('Outro Vendedor', 5000, otherToken);
+  await recordSale(store, { accountId: outro.id, amountCents: 50000, confirmedAt: '2026-12-15T12:00:00.000Z' });
+  const my = await store.myReferrals({ id: ana.id });
+  assert.equal(my.balanceCents, 0);
+  assert.equal(my.earnings.length, 0);
+});
+
+test('F3: rotas HTTP publicam a taxa e registram o estorno', async t => {
+  const { store, call, ana, brunoId } = await linkBruno(t);
+  const published = await call('/api/admin/referrals/rules', adminKey, { method: 'POST', body: JSON.stringify({ rate: '5', validFrom: '2026-12-01' }) });
+  assert.equal(published.status, 200, await published.clone().text());
+  assert.equal(((await published.json()) as { currentRateBps: number | null }).currentRateBps, 500);
+  const sale = await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T12:00:00.000Z' });
+  const refund = await call(`/api/admin/sales/${sale.saleId}/refund`, adminKey, { method: 'POST', body: JSON.stringify({ amount: '100,00', note: 'Estorno via rota' }) });
+  assert.equal(refund.status, 200, await refund.clone().text());
+  const my = await store.myReferrals({ id: ana.id });
+  assert.equal(my.balanceCents, 2000);
 });

@@ -3,7 +3,7 @@ import { Check, Copy, LoaderCircle, RefreshCw, UserPlus, X } from 'lucide-react'
 import type { AdminClient } from './admin-client.ts';
 import { ApiError } from './client.ts';
 import type { AdminAttendant } from './domain.ts';
-import { referralApplicationStateLabel, referralInviteStateLabel } from './referral-domain.ts';
+import { referralApplicationStateLabel, referralInviteStateLabel, referralRuleLabel } from './referral-domain.ts';
 import type { ReferralAdminView, ReferralApproval } from './referral-domain.ts';
 
 const dateLabel = (value: string) => new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(value));
@@ -17,6 +17,7 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
   const [pilotAccounts, setPilotAccounts] = useState<Record<string, boolean>>({});
   const [approval, setApproval] = useState<ReferralApproval | null>(null);
   const [rejectId, setRejectId] = useState(''), [reason, setReason] = useState('');
+  const [rateInput, setRateInput] = useState(''), [validFromInput, setValidFromInput] = useState('');
   const [kinds, setKinds] = useState<Record<string, string>>({});
 
   async function load(query = '') {
@@ -57,6 +58,19 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
       <label><input type="checkbox" checked={pilotEnabled} disabled={busy} onChange={event => setPilotEnabled(event.target.checked)} /> Piloto ligado</label>
       <div className="form-grid">{attendants.map(item => <label key={item.id}><input type="checkbox" checked={pilotAccounts[item.id] ?? false} disabled={busy} onChange={event => setPilotAccounts(current => ({ ...current, [item.id]: event.target.checked }))} /> {item.name}</label>)}</div>
       <button className="button primary" disabled={busy} onClick={() => void savePilot()}>{busy ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}Salvar piloto</button>
+    </section>
+    <section className="panel">
+      <h2>Taxa de indicação</h2>
+      <p className="section-description">Taxa global versionada por vigência: a regra vigente no instante da confirmação da venda remunera o indicador direto, calculada em centavos. Versões publicadas são imutáveis.</p>
+      {data?.ruleState.currentRateBps != null && <p className="admin-current-rate">Taxa vigente: <strong>{referralRuleLabel(data.ruleState.currentRateBps)}</strong></p>}
+      <form className="admin-form" onSubmit={event => { event.preventDefault(); void run(async () => { await client.publishReferralRule({ rate: rateInput, ...(validFromInput ? { validFrom: validFromInput } : {}) }); setRateInput(''); setValidFromInput(''); await load(); }, 'Taxa de indicação publicada.'); }}>
+        <label>Percentual (%)<input aria-label="Percentual da taxa de indicação" inputMode="decimal" value={rateInput} onChange={event => setRateInput(event.target.value)} placeholder="Ex.: 5" required /></label>
+        <label>Vigência a partir de<input aria-label="Vigência da taxa de indicação" type="date" value={validFromInput} onChange={event => setValidFromInput(event.target.value)} /></label>
+        <button className="button primary" disabled={busy || !rateInput.trim()}>Publicar nova versão</button>
+      </form>
+      {data?.ruleState.rules.length ? <div className="table-scroll"><table><thead><tr><th>Versão</th><th>Taxa</th><th>Vigência desde</th><th>Publicada por</th><th>Registrada em</th></tr></thead><tbody>
+        {data.ruleState.rules.map((rule, index) => <tr key={rule.id}><td>v{data.ruleState.rules.length - index}</td><td>{referralRuleLabel(rule.rateBps)}</td><td>{rule.validFrom.split('-').reverse().join('/')}</td><td>{rule.actorName}</td><td>{dateLabel(rule.createdAt)}</td></tr>)}
+      </tbody></table></div> : <p className="section-description">Nenhuma versão publicada. Até a primeira taxa, os créditos de indicação ficam em revisão.</p>}
     </section>
     <section className="panel">
       <h2>Fila de cadastros</h2>

@@ -8,7 +8,7 @@ import type { AuditPage, BackupRecord, BackupStatus, FinancialReport } from './a
 import { receiptViewFromBlob, receiptViewFromInput } from './receipts.ts';
 import type { ReceiptView } from './receipts.ts';
 import type { GatewayWithdrawal, GatewayWithdrawalProvider, GatewayWithdrawalsView } from './gateway-withdrawal-domain.ts';
-import type { ReferralAdminView, ReferralApproval, ReferralPilotInput, ReferralPilotState } from './referral-domain.ts';
+import type { ReferralAdminView, ReferralApproval, ReferralPilotInput, ReferralPilotState, ReferralRuleState } from './referral-domain.ts';
 
 export const adminUnavailable = !import.meta.env.VITE_API_URL && window.location.hostname.endsWith('.github.io');
 
@@ -99,6 +99,8 @@ export class AdminClient {
   setReferralPilot(input: ReferralPilotInput) { return this.request<ReferralPilotState>('/referrals/pilot', 'POST', input); }
   approveReferral(id: string, input: { accountKind?: AccountKind } = {}) { return this.request<ReferralApproval>(`/referrals/applications/${id}/approve`, 'POST', input); }
   rejectReferral(id: string, reason: string) { return this.request<{ rejected: true }>(`/referrals/applications/${id}/reject`, 'POST', { reason }); }
+  publishReferralRule(input: { rate: string; validFrom?: string }) { return this.request<ReferralRuleState>('/referrals/rules', 'POST', input); }
+  refundSale(id: string, amount: string, note: string) { return this.request<{ refunded: true; duplicate: boolean }>(`/sales/${id}/refund`, 'POST', { amount, note }); }
 }
 
 function saveFile(blob: Blob, filename: string) {

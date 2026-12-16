@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, Copy, Info, Link2, Plus, RefreshCw, UserPlus } from 'lucide-react';
+import { AlertCircle, Copy, Info, Link2, Plus, RefreshCw, UserPlus, Wallet } from 'lucide-react';
 import type { PortalClient } from './client.ts';
-import type { ReferralInviteCreated, ReferralMyView } from './referral-domain.ts';
-import { referralInviteLink, referralInviteStateLabel } from './referral-domain.ts';
+import { money } from './domain.ts';
+import type { ReferralEarningView, ReferralInviteCreated, ReferralMyView } from './referral-domain.ts';
+import { referralInviteLink, referralInviteStateLabel, referralRuleLabel } from './referral-domain.ts';
 
 type Notice = { text: string; error?: boolean };
 
 function formatDateTime(iso: string): string {
   return new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo' }).format(new Date(iso));
+}
+
+function earningKindLabel(kind: ReferralEarningView['kind']): string {
+  return kind === 'credit' ? 'Crédito' : kind === 'refund' ? 'Ajuste de estorno' : 'Reversão (cancelamento)';
 }
 
 /** Tela do participante (escopo §3.1): convites próprios, cópia, revogação e indicados diretos. */
@@ -65,6 +70,11 @@ export default function MinhasIndicacoes({ client, notify }: { client: PortalCli
       {view.referrals.length ? <div className="table-scroll"><table><thead><tr><th>Indicado</th><th>Situação</th><th>Vínculo desde</th></tr></thead><tbody>
         {view.referrals.map(row => <tr key={row.inviteeId}><td>{row.inviteeName}</td><td><span className={`sale-status ${row.inviteeActive ? 'approved' : 'rejected'}`}>{row.inviteeActive ? 'Ativo' : 'Inativo'}</span></td><td>{formatDateTime(row.activatedAt)}</td></tr>)}
       </tbody></table></div> : <div className="empty"><UserPlus size={24} /><h3>Nenhum indicado direto</h3><p>Os indicados aprovados pela administração aparecerão aqui.</p></div>}
+      <h3 className="referral-heading">Extrato de indicações</h3>
+      <div className="referral-balance"><span>Saldo disponível</span> <strong className={view.balanceCents < 0 ? 'negative' : ''}>{money(view.balanceCents)}</strong>{view.currentRateBps != null && <small className="referral-rate">Taxa vigente: {referralRuleLabel(view.currentRateBps)}</small>}</div>
+      {view.earnings.length ? <div className="table-scroll"><table><thead><tr><th>Data</th><th>Tipo</th><th>Indicado</th><th>Base</th><th>Taxa</th><th>Valor</th><th>Situação</th></tr></thead><tbody>
+        {view.earnings.map(earning => <tr key={earning.id}><td>{formatDateTime(earning.createdAt)}</td><td>{earningKindLabel(earning.kind)}</td><td>{earning.inviteeName ?? '—'}</td><td className="money-cell">{earning.baseCents == null ? '—' : money(earning.baseCents)}</td><td>{earning.rateBps == null ? '—' : referralRuleLabel(earning.rateBps)}</td><td className={earning.amountCents < 0 ? 'money-cell negative' : 'money-cell'}>{money(earning.amountCents)}</td><td><span className={`sale-status ${earning.status === 'credited' ? 'approved' : 'pending'}`}>{earning.status === 'credited' ? 'Creditado' : 'Em revisão'}</span></td></tr>)}
+      </tbody></table></div> : <div className="empty"><Wallet size={24} /><h3>Nenhum lançamento</h3><p>As comissões de indicação aparecem aqui após a confirmação das vendas dos seus indicados.</p></div>}
     </>}
   </section>;
 }

@@ -27,13 +27,22 @@ const receipt = { name: 'comprovante-demo.png', mime: 'image/png' as const, base
 
 const ana = await store.createAttendant('Ana Indicadora', 5000, anaToken);
 await store.setReferralPilot({ enabled: true, accounts: [{ accountId: ana.id, enabled: true }] }, actor);
-const invite = await store.createReferralInvite({ id: ana.id });
-const application = await store.submitReferralApplication(invite.token, { name: 'Bruno Indicado', contact: 'bruno.preview@example.com', policyAccepted: true });
-const approval = await store.approveReferralApplication(application.applicationId, { accountKind: 'attendant' }, actor);
-await store.publishReferralRule({ rate: '5', validFrom: '2026-12-01' }, actor);
-await store.adminSetCheckout('main', { name: 'Checkout principal', fee: '0', fixedFee: '0', higherTier: null }, actor);
-const sale = await store.recordCheckoutSale({ orderId: randomUUID(), accountId: approval.accountId, amountCents: 50000, provider: 'beehive', date: businessToday(), time: '12:00', receipt, confirmedAt: '2026-12-16T12:00:00.000Z' });
-await store.refundSale(sale.saleId, { amount: '100,00', note: 'Estorno de demonstração' }, actor);
+// --f5: para antes do vínculo (convite, aprovação, venda e estorno acontecem na demo
+// de navegador), mantendo piloto, taxa e checkout prontos para o fluxo completo.
+const f5Only = process.argv.includes('--f5');
+let approval: Awaited<ReturnType<typeof store.approveReferralApplication>> | null = null;
+if (f5Only) {
+  await store.publishReferralRule({ rate: '5', validFrom: '2026-12-01' }, actor);
+  await store.adminSetCheckout('main', { name: 'Checkout principal', fee: '0', fixedFee: '0', higherTier: null }, actor);
+} else {
+  const invite = await store.createReferralInvite({ id: ana.id });
+  const application = await store.submitReferralApplication(invite.token, { name: 'Bruno Indicado', contact: 'bruno.preview@example.com', policyAccepted: true });
+  approval = await store.approveReferralApplication(application.applicationId, { accountKind: 'attendant' }, actor);
+  await store.publishReferralRule({ rate: '5', validFrom: '2026-12-01' }, actor);
+  await store.adminSetCheckout('main', { name: 'Checkout principal', fee: '0', fixedFee: '0', higherTier: null }, actor);
+  const sale = await store.recordCheckoutSale({ orderId: randomUUID(), accountId: approval.accountId, amountCents: 50000, provider: 'beehive', date: businessToday(), time: '12:00', receipt, confirmedAt: '2026-12-16T12:00:00.000Z' });
+  await store.refundSale(sale.saleId, { amount: '100,00', note: 'Estorno de demonstração' }, actor);
+}
 
 // F4 — repasse: retenção 0 (liberação imediata). Sem --with-repasse o seed para aqui (saldo
 // disponível) e a reserva/confirmação ficam para o dono fazer na interface; com --with-repasse
@@ -56,8 +65,8 @@ console.log(JSON.stringify({
   withRepasse,
   anaId: ana.id,
   anaToken,
-  brunoId: approval.accountId,
-  brunoToken: approval.token,
+  brunoId: approval ? approval.accountId : null,
+  brunoToken: approval ? approval.token : null,
   balanceCents: my.balanceCents,
   currentRateBps: my.currentRateBps,
   earnings: my.earnings.map(item => ({ kind: item.kind, status: item.status, amountCents: item.amountCents, rateBps: item.rateBps })),

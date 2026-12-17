@@ -702,3 +702,55 @@ test('F5: vagas ilimitadas (0) aprovam duas indicações e contas sem datas perm
   const grid = await adminView(call);
   assert.equal(grid.grid.length, 2);
 });
+
+// ---- F5 — teto de custo e financiador (item 2) ----
+
+test('F5: crédito que ultrapassa o teto do período entra em revisão com o motivo', async t => {
+  const { call, store, ana, brunoId } = await f4Setup(t);
+  await store.setReferralCostSettings({ capCents: 3000, periodDays: 30, fundedBy: 'BRAVUS — margem do produto' }, f5Actor);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  let my = await store.myReferrals({ id: ana.id });
+  assert.equal(my.balances.netCreditedCents, 2500);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-16T15:00:00.000Z', orderId: randomUUID() });
+  my = await store.myReferrals({ id: ana.id });
+  assert.equal(my.balances.netCreditedCents, 2500);
+  const review = my.earnings.filter(item => item.kind === 'credit' && item.status === 'review');
+  assert.equal(review.length, 1);
+  assert.match(review[0].note, /Teto de custo/);
+  assert.equal(review[0].amountCents, 2500);
+  assert.equal(review[0].rateBps, 500);
+  const view = await adminView(call);
+  assert.equal(view.costCap.capCents, 3000);
+  assert.equal(view.costCap.periodDays, 30);
+  assert.equal(view.costCap.fundedBy, 'BRAVUS — margem do produto');
+  assert.equal(my.costFundedBy, 'BRAVUS — margem do produto');
+});
+
+test('F5: crédito antigo fora do período do teto não consome o limite', async t => {
+  const { store, ana, brunoId } = await f4Setup(t);
+  await store.publishReferralRule({ rate: '5', validFrom: '2026-10-01' }, f5Actor);
+  await store.setReferralCostSettings({ capCents: 3000, periodDays: 7, fundedBy: 'Financeiro BRAVUS' }, f5Actor);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-11-01T12:00:00.000Z' });
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-17T12:00:00.000Z', orderId: randomUUID() });
+  const my = await store.myReferrals({ id: ana.id });
+  assert.equal(my.balances.netCreditedCents, 5000);
+  assert.equal(my.earnings.filter(item => item.kind === 'credit' && item.status === 'review').length, 0);
+  assert.equal(my.costFundedBy, 'Financeiro BRAVUS');
+});
+
+test('F5: teto 0 preserva o crédito automático e a rota HTTP publica o teto', async t => {
+  const { store, call, ana, brunoId } = await f4Setup(t);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  const published = await call('/api/admin/referrals/cost-cap', adminKey, { method: 'POST', body: JSON.stringify({ capCents: 0, periodDays: 30, fundedBy: 'BRAVUS' }) });
+  assert.equal(published.status, 200, await published.clone().text());
+  const body = await published.json() as { capCents: number; periodDays: number; fundedBy: string };
+  assert.equal(body.capCents, 0);
+  assert.equal(body.periodDays, 30);
+  assert.equal(body.fundedBy, 'BRAVUS');
+  const my = await store.myReferrals({ id: ana.id });
+  assert.equal(my.balances.netCreditedCents, 2500);
+  assert.equal(my.earnings.filter(item => item.kind === 'credit' && item.status === 'review').length, 0);
+  const view = await adminView(call);
+  assert.equal(view.costCap.capCents, 0);
+  assert.equal(view.costCap.fundedBy, 'BRAVUS');
+});

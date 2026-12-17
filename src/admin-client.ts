@@ -8,7 +8,7 @@ import type { AuditPage, BackupRecord, BackupStatus, FinancialReport } from './a
 import { receiptViewFromBlob, receiptViewFromInput } from './receipts.ts';
 import type { ReceiptView } from './receipts.ts';
 import type { GatewayWithdrawal, GatewayWithdrawalProvider, GatewayWithdrawalsView } from './gateway-withdrawal-domain.ts';
-import type { ReferralAdminView, ReferralApproval, ReferralPilotInput, ReferralPilotState, ReferralPayoutSettings, ReferralPayoutView, ReferralRuleState } from './referral-domain.ts';
+import type { ReferralAdminView, ReferralApproval, ReferralPilotInput, ReferralPilotState, ReferralPayoutSettings, ReferralPayoutView, ReferralRuleState, ReferralCostSettings } from './referral-domain.ts';
 
 export const adminUnavailable = !import.meta.env.VITE_API_URL && window.location.hostname.endsWith('.github.io');
 
@@ -105,6 +105,7 @@ export class AdminClient {
   confirmReferralPayout(id: string, externalReference: string, receiptNote: string) { return this.request<{ payout: ReferralPayoutView; duplicate: boolean }>(`/referrals/payouts/${id}/confirm`, 'POST', { externalReference, receiptNote }); }
   cancelReferralPayout(id: string) { return this.request<{ payout: ReferralPayoutView; duplicate: boolean }>(`/referrals/payouts/${id}/cancel`, 'POST'); }
   setReferralPayoutSettings(input: { retentionDays?: number; paused?: boolean; minimumCents?: number }) { return this.request<ReferralPayoutSettings>('/referrals/settings', 'POST', input); }
+  setReferralCostCap(input: { capCents?: number; periodDays?: number; fundedBy?: string }) { return this.request<ReferralCostSettings>('/referrals/cost-cap', 'POST', input); }
   downloadReferralPayouts() { return this.download('/referrals/payouts.csv', 'bravus-repasses-indicacao.csv'); }
 }
 

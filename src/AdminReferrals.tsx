@@ -23,6 +23,7 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
   const [kinds, setKinds] = useState<Record<string, string>>({});
   const [retentionInput, setRetentionInput] = useState(''), [pausedInput, setPausedInput] = useState(false);
   const [minimumInput, setMinimumInput] = useState('');
+  const [capInput, setCapInput] = useState(''), [periodInput, setPeriodInput] = useState(''), [fundedInput, setFundedInput] = useState('');
   const [reserveAmounts, setReserveAmounts] = useState<Record<string, string>>({});
   const [confirmTarget, setConfirmTarget] = useState<ReferralPayoutView | null>(null), [confirmRef, setConfirmRef] = useState(''), [confirmReceipt, setConfirmReceipt] = useState('');
 
@@ -35,6 +36,7 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
       setSlotsInput(view.pilot.slotsPerReferrer > 0 ? String(view.pilot.slotsPerReferrer) : '');
       setRetentionInput(String(view.settings.retentionDays)); setPausedInput(view.settings.paused);
     setMinimumInput(view.settings.minimumCents > 0 ? (view.settings.minimumCents / 100).toFixed(2).replace('.', ',') : '');
+    setCapInput(view.costCap.capCents > 0 ? (view.costCap.capCents / 100).toFixed(2).replace('.', ',') : ''); setPeriodInput(String(view.costCap.periodDays)); setFundedInput(view.costCap.fundedBy);
     } catch (cause) { setLoadError(cause instanceof ApiError ? cause.message : 'Não foi possível carregar as indicações.'); }
   }
   useEffect(() => { void load(); }, []);
@@ -60,6 +62,13 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
   }
   async function savePayoutSettings() {
     await run(async () => { const minimum = minimumInput.trim(); await client.setReferralPayoutSettings({ retentionDays: retentionInput.trim() === '' ? 0 : Number(retentionInput), paused: pausedInput, minimumCents: minimum ? amountToCents(minimum) : 0 }); await load(); }, 'Configuração de repasse atualizada.');
+  }
+  async function saveCostCap() {
+    const cap = capInput.trim();
+    await run(async () => {
+      await client.setReferralCostCap({ capCents: cap ? amountToCents(cap) : 0, periodDays: periodInput.trim() === '' ? 30 : Number(periodInput), fundedBy: fundedInput.trim() });
+      await load();
+    }, 'Teto de custo do incentivo atualizado.');
   }
   async function reservePayout(beneficiaryId: string) {
     const amount = (reserveAmounts[beneficiaryId] ?? '').trim(); if (!amount) return;
@@ -90,6 +99,16 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
           <td><input aria-label={`Fim da janela de ${item.name}`} type="date" value={pilotAccounts[item.id]?.validTo ?? ''} disabled={busy} onChange={event => setPilotAccounts(current => ({ ...current, [item.id]: { enabled: current[item.id]?.enabled ?? false, validFrom: current[item.id]?.validFrom ?? '', validTo: event.target.value } }))} /></td></tr>)}
       </tbody></table></div>
       <button className="button primary" disabled={busy} onClick={() => void savePilot()}>{busy ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}Salvar piloto</button>
+    </section>
+    <section className="panel">
+      <h2>Teto de custo do incentivo</h2>
+      <p className="section-description">Financiamento do incentivo: <strong>{data?.costCap.fundedBy ?? '—'}</strong>. Créditos lançados no período que ultrapassam o teto entram em revisão com o motivo registrado no extrato. Teto 0 = sem limite.</p>
+      <div className="admin-form">
+        <label>Teto por período (R$)<input aria-label="Teto de custo por período" inputMode="decimal" value={capInput} onChange={event => setCapInput(event.target.value.replace(/[^0-9.,]/g, ''))} placeholder="0 = sem teto" /></label>
+        <label>Período do teto (dias)<input aria-label="Período do teto de custo em dias" inputMode="numeric" value={periodInput} onChange={event => setPeriodInput(event.target.value.replace(/[^0-9]/g, ''))} placeholder="30" /></label>
+        <label>Quem financia o incentivo<input aria-label="Financiador do incentivo" value={fundedInput} onChange={event => setFundedInput(event.target.value)} placeholder="Ex.: BRAVUS — margem do produto" /></label>
+        <button className="button secondary" disabled={busy} onClick={() => void saveCostCap()}>Salvar teto de custo</button>
+      </div>
     </section>
     <section className="panel">
       <h2>Taxa de indicação</h2>

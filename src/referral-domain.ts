@@ -77,6 +77,7 @@ export interface ReferralAdminView {
   ruleState: ReferralRuleState;
   payouts: ReferralPayoutView[];
   settings: ReferralPayoutSettings;
+  costCap: ReferralCostSettings;
   beneficiaryBalances: ReferralBeneficiaryBalance[];
 }
 
@@ -135,6 +136,9 @@ export interface ReferralPayoutView {
 /** Configuração de repasse do piloto: prazo de retenção (dias), pausa e valor mínimo de repasse (0 desativa). */
 export interface ReferralPayoutSettings { retentionDays: number; paused: boolean; minimumCents: number }
 
+/** Teto de custo do incentivo e financiador visível (F5): capCents 0 = sem teto. */
+export interface ReferralCostSettings { capCents: number; periodDays: number; fundedBy: string }
+
 /** Saldo de um indicador beneficiário, para a tela administrativa de repasse (escopo §6). */
 export interface ReferralBeneficiaryBalance { beneficiaryId: string; beneficiaryName: string; balances: ReferralBalances }
 
@@ -147,6 +151,7 @@ export interface ReferralMyView {
   balances: ReferralBalances;
   balanceCents: number;
   currentRateBps: number | null;
+  costFundedBy: string;
 }
 
 /** Approval result; the account token is shown once, at first approval. */

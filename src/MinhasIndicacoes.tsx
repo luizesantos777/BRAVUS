@@ -73,6 +73,7 @@ export default function MinhasIndicacoes({ client, notify }: { client: PortalCli
         {view.referrals.map(row => <tr key={row.inviteeId}><td>{row.inviteeName}</td><td><span className={`sale-status ${row.inviteeActive ? 'approved' : 'rejected'}`}>{row.inviteeActive ? 'Ativo' : 'Inativo'}</span></td><td>{formatDateTime(row.activatedAt)}</td></tr>)}
       </tbody></table></div> : <div className="empty"><UserPlus size={24} /><h3>Nenhum indicado direto</h3><p>Os indicados aprovados pela administração aparecerão aqui.</p></div>}
       <h3 className="referral-heading">Saldos de indicação</h3>
+      <p className="section-description">Financiamento do incentivo: {view.costFundedBy}.</p>
       <div className="referral-balances">
         <div className="referral-balance-card"><span>Em retenção</span><strong>{money(view.balances.retainedCents)}</strong></div>
         <div className="referral-balance-card"><span>Disponível</span><strong>{money(view.balances.availableCents)}</strong></div>

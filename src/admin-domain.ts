@@ -33,6 +33,7 @@ export const auditActions = {
   'referral.payout_cancelled': 'Reserva de repasse de indicação cancelada',
   'referral.payout_reviewed': 'Reserva de repasse devolvida à revisão',
   'referral.payout_settings_updated': 'Configuração de repasse de indicação atualizada',
+  'referral.cost_cap_updated': 'Teto de custo do incentivo atualizado',
 } as const;
 export type AuditAction = keyof typeof auditActions;
 export type AuditValues = Record<string, string | number | boolean | null>;

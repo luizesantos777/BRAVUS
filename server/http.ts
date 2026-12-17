@@ -229,6 +229,7 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
               else json(response, 200, await store.cancelReferralPayout(referralPayoutRoute[1], actor));
             }
             else if (url.pathname === '/api/admin/referrals/settings' && request.method === 'POST') json(response, 200, await store.setReferralPayoutSettings(await readJson(request, 4096), actor));
+            else if (url.pathname === '/api/admin/referrals/cost-cap' && request.method === 'POST') json(response, 200, await store.setReferralCostSettings(await readJson(request, 4096), actor));
             else if (url.pathname === '/api/admin/referrals/payouts.csv' && request.method === 'GET') {
               response.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="bravus-repasses-indicacao.csv"', 'Cache-Control': 'private, no-store' });
               response.end(referralPayoutsCsv(await store.referralPayoutsForExport()));

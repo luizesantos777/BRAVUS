@@ -1834,7 +1834,7 @@ var PortalStore = class _PortalStore {
   async referralAdminView(query) {
     const search = (query.get("q") ?? "").trim();
     const like = search ? `%${search.toLowerCase()}%` : "";
-    const [pilot, applications, grid, invites, ruleState, payouts, settings, beneficiaryBalances] = await Promise.all([
+    const [pilot, applications, grid, invites, ruleState, payouts, settings, costCap, beneficiaryBalances] = await Promise.all([
       this.referralPilotState(),
       this.referralApplications(),
       search ? this.referralGridRows("WHERE LOWER(ra.name) LIKE ? OR LOWER(ri.name) LIKE ?", [like, like]) : this.referralGridRows("", []),
@@ -1842,9 +1842,10 @@ var PortalStore = class _PortalStore {
       this.referralRuleState(),
       this.referralPayoutViews("", []),
       this.referralPayoutSettings(),
+      this.referralCostSettings(),
       this.referralBeneficiaryBalances()
     ]);
-    return { pilot, applications, grid, invites, ruleState, payouts, settings, beneficiaryBalances };
+    return { pilot, applications, grid, invites, ruleState, payouts, settings, costCap, beneficiaryBalances };
   }
   async myReferrals(auth) {
     const pilot = await this.referralPilotState();
@@ -1857,7 +1858,7 @@ var PortalStore = class _PortalStore {
       this.referralBalances(auth.id)
     ]);
     const balanceCents = earnings.filter((item) => item.status === "credited").reduce((sum, item) => sum + item.amountCents, 0);
-    return { pilotEnabled: pilot.enabled && pilot.accounts.some((item) => item.accountId === auth.id && item.enabled), invites, referrals, earnings, payouts, balances, balanceCents, currentRateBps: ruleState.currentRateBps };
+    return { pilotEnabled: pilot.enabled && pilot.accounts.some((item) => item.accountId === auth.id && item.enabled), invites, referrals, earnings, payouts, balances, balanceCents, currentRateBps: ruleState.currentRateBps, costFundedBy: (await this.referralCostSettings()).fundedBy };
   }
   async referralEarnings(where, params) {
     const rows2 = await this.sql.prepare(`SELECT c.id, c.sale_id, c.order_id, c.invitee_id, ri.name AS invitee_name, c.kind, c.amount_cents, c.base_cents, c.rate_bps, c.status, c.confirmed_at, c.created_at, c.note
@@ -1917,6 +1918,15 @@ var PortalStore = class _PortalStore {
       return;
     }
     const creditCents = referralCreditCents(args.amountCents, rate.rateBps);
+    const costCap = await this.referralCostSettings();
+    if (costCap.capCents > 0) {
+      const periodStartIso = `${saoPauloCivilDay(new Date(Date.now() - (costCap.periodDays - 1) * 864e5).toISOString())}T03:00:00.000Z`;
+      const usedRow = await this.sql.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS total FROM referral_commissions WHERE kind = 'credit' AND status = 'credited' AND COALESCE(confirmed_at, created_at) >= ?").get(periodStartIso);
+      if (Number(usedRow?.total ?? 0) + creditCents > costCap.capCents) {
+        await this.sql.prepare(`INSERT INTO referral_commissions (id, sale_id, order_id, referral_id, beneficiary_id, invitee_id, rule_id, confirmed_at, base_cents, rate_bps, kind, amount_cents, status, idempotency_key, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'credit', ?, 'review', ?, 'Teto de custo do per\xEDodo atingido: cr\xE9dito em revis\xE3o para decis\xE3o administrativa.', ?)`).run(randomUUID2(), args.saleId, args.orderId, referralId, beneficiaryId, args.accountId, rate.id, args.confirmedAt ?? null, args.amountCents, rate.rateBps, creditCents, idempotencyKey, (/* @__PURE__ */ new Date()).toISOString());
+        return;
+      }
+    }
     await this.sql.prepare(`INSERT INTO referral_commissions (id, sale_id, order_id, referral_id, beneficiary_id, invitee_id, rule_id, confirmed_at, base_cents, rate_bps, kind, amount_cents, status, idempotency_key, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'credit', ?, 'credited', ?, ?, ?)`).run(randomUUID2(), args.saleId, args.orderId, referralId, beneficiaryId, args.accountId, rate.id, args.confirmedAt ?? null, args.amountCents, rate.rateBps, creditCents, idempotencyKey, "Cr\xE9dito de indica\xE7\xE3o lan\xE7ado na confirma\xE7\xE3o da venda.", now);
     await this.audit({ id: "checkout-sites", name: "Checkout Lucro Certo Pay" }, "referral.credited", args.saleId, "", null, { saleId: args.saleId, beneficiaryId, creditCents, rateBps: rate.rateBps });
   }
@@ -2007,6 +2017,47 @@ var PortalStore = class _PortalStore {
       if (minimumCents != null) await save("minimum_cents", String(minimumCents));
       await store.audit(actor, "referral.payout_settings_updated", "payout-settings", "Repasse de indica\xE7\xE3o", { retentionDays: before.retentionDays, paused: before.paused, minimumCents: before.minimumCents }, { retentionDays: retentionDays ?? before.retentionDays, paused: paused ?? before.paused, minimumCents: minimumCents ?? before.minimumCents });
       return store.referralPayoutSettings();
+    });
+  }
+  /** Teto de custo do incentivo e financiador visível (F5): cap 0 = sem teto; período em dias. */
+  async referralCostSettings() {
+    const cap = await this.referralSettingValue("cost_cap_cents");
+    const capParsed = cap == null ? NaN : Number(cap);
+    const period = await this.referralSettingValue("cost_cap_period_days");
+    const periodParsed = period == null ? NaN : Number(period);
+    const funded = await this.referralSettingValue("cost_cap_funded_by");
+    return { capCents: Number.isSafeInteger(capParsed) && capParsed >= 0 ? capParsed : 0, periodDays: Number.isSafeInteger(periodParsed) && periodParsed >= 1 ? periodParsed : 30, fundedBy: funded == null || funded === "" ? "BRAVUS \u2014 margem do produto" : String(funded) };
+  }
+  async setReferralCostSettings(input, actor = systemActor) {
+    const data = this.adminFields(input);
+    let capCents = null;
+    if (data.capCents !== void 0) {
+      const value = Number(data.capCents);
+      if (!Number.isSafeInteger(value) || value < 0 || value > 1e7) invalid("O teto de custo deve ser um n\xFAmero de centavos entre 0 e R$ 100.000,00.");
+      capCents = value;
+    }
+    let periodDays = null;
+    if (data.periodDays !== void 0) {
+      const value = Number(data.periodDays);
+      if (!Number.isSafeInteger(value) || value < 1 || value > 3650) invalid("O per\xEDodo do teto de custo deve ser um n\xFAmero de dias entre 1 e 3650.");
+      periodDays = value;
+    }
+    let fundedBy = null;
+    if (data.fundedBy !== void 0) {
+      const value = String(data.fundedBy).trim().slice(0, 120);
+      if (!value) invalid("Informe quem financia o incentivo.");
+      fundedBy = value;
+    }
+    if (capCents == null && periodDays == null && fundedBy == null) invalid("Informe o teto, o per\xEDodo ou o financiador do incentivo.");
+    const before = await this.referralCostSettings();
+    return this.withTransaction(async (store) => {
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const save = (key, value) => store.sql.prepare("INSERT INTO referral_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by").run(key, value, now, actor.name);
+      if (capCents != null) await save("cost_cap_cents", String(capCents));
+      if (periodDays != null) await save("cost_cap_period_days", String(periodDays));
+      if (fundedBy != null) await save("cost_cap_funded_by", fundedBy);
+      await store.audit(actor, "referral.cost_cap_updated", "cost-cap", "Teto de custo do incentivo", { capCents: before.capCents, periodDays: before.periodDays, fundedBy: before.fundedBy }, { capCents: capCents ?? before.capCents, periodDays: periodDays ?? before.periodDays, fundedBy: fundedBy ?? before.fundedBy });
+      return store.referralCostSettings();
     });
   }
   /** Saldos do indicador (escopo §6): retenção, disponível, reservado, pago e ajuste a compensar. */
@@ -2161,7 +2212,8 @@ var auditActions = {
   "referral.payout_confirmed": "Repasse de indica\xE7\xE3o confirmado",
   "referral.payout_cancelled": "Reserva de repasse de indica\xE7\xE3o cancelada",
   "referral.payout_reviewed": "Reserva de repasse devolvida \xE0 revis\xE3o",
-  "referral.payout_settings_updated": "Configura\xE7\xE3o de repasse de indica\xE7\xE3o atualizada"
+  "referral.payout_settings_updated": "Configura\xE7\xE3o de repasse de indica\xE7\xE3o atualizada",
+  "referral.cost_cap_updated": "Teto de custo do incentivo atualizado"
 };
 function validateDateRange(start, end) {
   if (!validDate(start) || !validDate(end) || start > end || end > businessToday()) throw new Error("Informe um per\xEDodo v\xE1lido, com in\xEDcio at\xE9 o fim e sem datas futuras.");
@@ -2597,6 +2649,7 @@ function createPortalHandler(store, options = {}) {
               if (referralPayoutRoute[2] === "confirm") json(response, 200, await store.confirmReferralPayout(referralPayoutRoute[1], await readJson(request, 4096), actor));
               else json(response, 200, await store.cancelReferralPayout(referralPayoutRoute[1], actor));
             } else if (url.pathname === "/api/admin/referrals/settings" && request.method === "POST") json(response, 200, await store.setReferralPayoutSettings(await readJson(request, 4096), actor));
+            else if (url.pathname === "/api/admin/referrals/cost-cap" && request.method === "POST") json(response, 200, await store.setReferralCostSettings(await readJson(request, 4096), actor));
             else if (url.pathname === "/api/admin/referrals/payouts.csv" && request.method === "GET") {
               response.writeHead(200, { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="bravus-repasses-indicacao.csv"', "Cache-Control": "private, no-store" });
               response.end(referralPayoutsCsv(await store.referralPayoutsForExport()));

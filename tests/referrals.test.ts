@@ -577,3 +577,61 @@ test('F4: rotas HTTP de reserva, confirmação, cancelamento e configuração', 
   assert.equal(csv.status, 200, await csv.clone().text());
   assert.ok((csv.headers.get('content-type') ?? '').includes('text/csv'));
 });
+// ---- F5 — valor mínimo de repasse (configuração administrativa; escopo §6) ----
+const f5Actor = { id: 'admin-f5', name: 'Administração F5' };
+
+test('F5: reserva abaixo do valor mínimo é recusada e não consome saldo', async t => {
+  const { store, ana, brunoId } = await f4Setup(t);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  await store.setReferralPayoutSettings({ minimumCents: 2500 }, f5Actor);
+  await assert.rejects(() => store.reserveReferralPayout({ beneficiaryId: ana.id, amount: '20,00' }, 'f5-below-min', f5Actor), /valor mínimo/);
+  const balances = await store.referralBalances(ana.id);
+  assert.equal(balances.reservedCents, 0);
+  assert.equal(balances.availableCents, 2500);
+});
+
+test('F5: reserva igual ao valor mínimo é aceita e reserva o saldo', async t => {
+  const { store, ana, brunoId } = await f4Setup(t);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  await store.setReferralPayoutSettings({ minimumCents: 2500 }, f5Actor);
+  const reserved = await store.reserveReferralPayout({ beneficiaryId: ana.id, amount: '25,00' }, 'f5-equal-min', f5Actor);
+  assert.equal(reserved.duplicate, false);
+  assert.equal(reserved.payout.state, 'reserved');
+  const balances = await store.referralBalances(ana.id);
+  assert.equal(balances.reservedCents, 2500);
+  assert.equal(balances.availableCents, 0);
+});
+
+test('F5: reserva acima do saldo disponível mantém o conflito com o mínimo configurado', async t => {
+  const { store, ana, brunoId } = await f4Setup(t);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  await store.setReferralPayoutSettings({ minimumCents: 1000 }, f5Actor);
+  await assert.rejects(() => store.reserveReferralPayout({ beneficiaryId: ana.id, amount: '50,00' }, 'f5-above-available', f5Actor), /Saldo disponível/);
+  const balances = await store.referralBalances(ana.id);
+  assert.equal(balances.reservedCents, 0);
+  assert.equal(balances.availableCents, 2500);
+});
+
+test('F5: mínimo desativado (0) preserva o comportamento atual da reserva', async t => {
+  const { store, ana, brunoId } = await f4Setup(t);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  await store.setReferralPayoutSettings({ minimumCents: 2500 }, f5Actor);
+  await store.setReferralPayoutSettings({ minimumCents: 0 }, f5Actor);
+  assert.equal((await store.referralPayoutSettings()).minimumCents, 0);
+  const reserved = await store.reserveReferralPayout({ beneficiaryId: ana.id, amount: '20,00' }, 'f5-min-disabled', f5Actor);
+  assert.equal(reserved.payout.state, 'reserved');
+  assert.equal((await store.referralBalances(ana.id)).reservedCents, 2000);
+});
+
+test('F5: rota HTTP publica o mínimo e recusa a reserva abaixo dele', async t => {
+  const { store, call, ana, brunoId } = await f4Setup(t);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  const settings = await call('/api/admin/referrals/settings', adminKey, { method: 'POST', body: JSON.stringify({ minimumCents: 2500 }) });
+  assert.equal(settings.status, 200, await settings.clone().text());
+  assert.equal(((await settings.json()) as { minimumCents: number }).minimumCents, 2500);
+  const below = await call('/api/admin/referrals/payouts', adminKey, { method: 'POST', body: JSON.stringify({ beneficiaryId: ana.id, amount: '20,00', requestKey: 'f5-http-below-min' }) });
+  assert.equal(below.status, 400);
+  assert.match(((await below.json()) as { error: string }).error, /valor mínimo/);
+  const equal = await call('/api/admin/referrals/payouts', adminKey, { method: 'POST', body: JSON.stringify({ beneficiaryId: ana.id, amount: '25,00', requestKey: 'f5-http-equal-min' }) });
+  assert.equal(equal.status, 201, await equal.clone().text());
+});

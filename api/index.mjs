@@ -1942,7 +1942,9 @@ var PortalStore = class _PortalStore {
   async referralPayoutSettings() {
     const retention = await this.referralSettingValue("retention_days");
     const parsed = retention == null ? NaN : Number(retention);
-    return { retentionDays: Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0, paused: await this.referralSettingValue("paused") === "1" };
+    const minimum = await this.referralSettingValue("minimum_cents");
+    const minimumParsed = minimum == null ? NaN : Number(minimum);
+    return { retentionDays: Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0, paused: await this.referralSettingValue("paused") === "1", minimumCents: Number.isSafeInteger(minimumParsed) && minimumParsed >= 0 ? minimumParsed : 0 };
   }
   async setReferralPayoutSettings(input, actor = systemActor) {
     const data = this.adminFields(input);
@@ -1957,14 +1959,21 @@ var PortalStore = class _PortalStore {
       if (data.paused !== true && data.paused !== false) invalid("Informe o estado da pausa: ligado ou desligado.");
       paused = data.paused;
     }
-    if (retentionDays == null && paused == null) invalid("Informe o prazo de reten\xE7\xE3o ou a pausa do piloto.");
+    let minimumCents = null;
+    if (data.minimumCents !== void 0) {
+      const value = Number(data.minimumCents);
+      if (!Number.isSafeInteger(value) || value < 0 || value > 1e7) invalid("O valor m\xEDnimo de repasse deve ser um n\xFAmero de centavos entre 0 e R$ 100.000,00.");
+      minimumCents = value;
+    }
+    if (retentionDays == null && paused == null && minimumCents == null) invalid("Informe o prazo de reten\xE7\xE3o, a pausa ou o valor m\xEDnimo do repasse.");
     const before = await this.referralPayoutSettings();
     return this.withTransaction(async (store) => {
       const now = (/* @__PURE__ */ new Date()).toISOString();
       const save = (key, value) => store.sql.prepare("INSERT INTO referral_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by").run(key, value, now, actor.name);
       if (retentionDays != null) await save("retention_days", String(retentionDays));
       if (paused != null) await save("paused", paused ? "1" : "0");
-      await store.audit(actor, "referral.payout_settings_updated", "payout-settings", "Repasse de indica\xE7\xE3o", { retentionDays: before.retentionDays, paused: before.paused }, { retentionDays: retentionDays ?? before.retentionDays, paused: paused ?? before.paused });
+      if (minimumCents != null) await save("minimum_cents", String(minimumCents));
+      await store.audit(actor, "referral.payout_settings_updated", "payout-settings", "Repasse de indica\xE7\xE3o", { retentionDays: before.retentionDays, paused: before.paused, minimumCents: before.minimumCents }, { retentionDays: retentionDays ?? before.retentionDays, paused: paused ?? before.paused, minimumCents: minimumCents ?? before.minimumCents });
       return store.referralPayoutSettings();
     });
   }
@@ -2035,6 +2044,8 @@ var PortalStore = class _PortalStore {
       if (existing) return { payout: await store.referralPayoutView(String(existing.id)), duplicate: true };
       const beneficiary = await store.sql.prepare("SELECT name FROM attendants WHERE id = ?").get(beneficiaryId);
       if (!beneficiary) throw new PortalError(404, "Indicador benefici\xE1rio n\xE3o encontrado.");
+      const { minimumCents } = await store.referralPayoutSettings();
+      if (minimumCents > 0 && amountCents < minimumCents) invalid(`A reserva fica abaixo do valor m\xEDnimo de repasse: ${money(minimumCents)}.`);
       const balances = await store.referralBalances(beneficiaryId);
       if (balances.availableCents < amountCents) invalid(`Saldo dispon\xEDvel insuficiente para esta reserva: ${money(balances.availableCents)}.`);
       const id = randomUUID2(), now = (/* @__PURE__ */ new Date()).toISOString();

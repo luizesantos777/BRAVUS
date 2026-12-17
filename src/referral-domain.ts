@@ -132,8 +132,8 @@ export interface ReferralPayoutView {
   note: string;
 }
 
-/** Configuração de repasse do piloto: prazo de retenção (dias) e pausa de entradas e novos créditos. */
-export interface ReferralPayoutSettings { retentionDays: number; paused: boolean }
+/** Configuração de repasse do piloto: prazo de retenção (dias), pausa e valor mínimo de repasse (0 desativa). */
+export interface ReferralPayoutSettings { retentionDays: number; paused: boolean; minimumCents: number }
 
 /** Saldo de um indicador beneficiário, para a tela administrativa de repasse (escopo §6). */
 export interface ReferralBeneficiaryBalance { beneficiaryId: string; beneficiaryName: string; balances: ReferralBalances }

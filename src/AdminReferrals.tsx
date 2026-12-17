@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Check, Copy, LoaderCircle, RefreshCw, UserPlus, Wallet, X } from 'lucide-react';
 import type { AdminClient } from './admin-client.ts';
 import { ApiError } from './client.ts';
-import { money } from './domain.ts';
+import { amountToCents, money } from './domain.ts';
 import type { AdminAttendant } from './domain.ts';
 import { referralApplicationStateLabel, referralInviteStateLabel, referralPayoutStateLabel, referralRuleLabel } from './referral-domain.ts';
 import type { ReferralAdminView, ReferralApproval, ReferralPayoutView } from './referral-domain.ts';
@@ -21,6 +21,7 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
   const [rateInput, setRateInput] = useState(''), [validFromInput, setValidFromInput] = useState('');
   const [kinds, setKinds] = useState<Record<string, string>>({});
   const [retentionInput, setRetentionInput] = useState(''), [pausedInput, setPausedInput] = useState(false);
+  const [minimumInput, setMinimumInput] = useState('');
   const [reserveAmounts, setReserveAmounts] = useState<Record<string, string>>({});
   const [confirmTarget, setConfirmTarget] = useState<ReferralPayoutView | null>(null), [confirmRef, setConfirmRef] = useState(''), [confirmReceipt, setConfirmReceipt] = useState('');
 
@@ -31,6 +32,7 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
       setPilotEnabled(view.pilot.enabled);
       setPilotAccounts(Object.fromEntries(view.pilot.accounts.map(item => [item.accountId, item.enabled])));
       setRetentionInput(String(view.settings.retentionDays)); setPausedInput(view.settings.paused);
+    setMinimumInput(view.settings.minimumCents > 0 ? (view.settings.minimumCents / 100).toFixed(2).replace('.', ',') : '');
     } catch (cause) { setLoadError(cause instanceof ApiError ? cause.message : 'Não foi possível carregar as indicações.'); }
   }
   useEffect(() => { void load(); }, []);
@@ -55,7 +57,7 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
     await run(async () => { await client.rejectReferral(id, reason); setRejectId(''); setReason(''); await load(); }, 'Solicitação recusada.');
   }
   async function savePayoutSettings() {
-    await run(async () => { await client.setReferralPayoutSettings({ retentionDays: retentionInput.trim() === '' ? 0 : Number(retentionInput), paused: pausedInput }); await load(); }, 'Configuração de repasse atualizada.');
+    await run(async () => { const minimum = minimumInput.trim(); await client.setReferralPayoutSettings({ retentionDays: retentionInput.trim() === '' ? 0 : Number(retentionInput), paused: pausedInput, minimumCents: minimum ? amountToCents(minimum) : 0 }); await load(); }, 'Configuração de repasse atualizada.');
   }
   async function reservePayout(beneficiaryId: string) {
     const amount = (reserveAmounts[beneficiaryId] ?? '').trim(); if (!amount) return;
@@ -96,9 +98,10 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
     </section>
     <section className="panel">
       <h2>Repasse de indicação</h2>
-      <p className="section-description">Reserva o saldo disponível do indicador, confirma o repasse com referência externa única e comprovante, e registra o ajuste a compensar quando o estorno vem depois. A pausa bloqueia novos convites e créditos; histórico e repasses abertos seguem acessíveis.</p>
+      <p className="section-description">Reserva o saldo disponível do indicador, confirma o repasse com referência externa única e comprovante, e registra o ajuste a compensar quando o estorno vem depois. A pausa bloqueia novos convites e créditos; histórico e repasses abertos seguem acessíveis. O valor mínimo de repasse recusa reservas abaixo do limite; 0 desativa a regra.</p>
       <div className="admin-form">
         <label>Prazo de retenção (dias)<input aria-label="Prazo de retenção em dias" inputMode="numeric" value={retentionInput} onChange={event => setRetentionInput(event.target.value.replace(/[^0-9]/g, ''))} placeholder="0" /></label>
+        <label>Valor mínimo de repasse (R$)<input aria-label="Valor mínimo de repasse" inputMode="decimal" value={minimumInput} onChange={event => setMinimumInput(event.target.value.replace(/[^0-9.,]/g, ''))} placeholder="0 = sem mínimo" /></label>
         <label><input type="checkbox" checked={pausedInput} disabled={busy} onChange={event => setPausedInput(event.target.checked)} /> Pausar entradas e novos créditos</label>
         <button className="button secondary" disabled={busy} onClick={() => void savePayoutSettings()}>Salvar configuração</button>
       </div>

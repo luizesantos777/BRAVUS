@@ -1269,7 +1269,9 @@ export class PortalStore {
   async referralPayoutSettings(): Promise<ReferralPayoutSettings> {
     const retention = await this.referralSettingValue('retention_days');
     const parsed = retention == null ? NaN : Number(retention);
-    return { retentionDays: Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0, paused: (await this.referralSettingValue('paused')) === '1' };
+    const minimum = await this.referralSettingValue('minimum_cents');
+    const minimumParsed = minimum == null ? NaN : Number(minimum);
+    return { retentionDays: Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0, paused: (await this.referralSettingValue('paused')) === '1', minimumCents: Number.isSafeInteger(minimumParsed) && minimumParsed >= 0 ? minimumParsed : 0 };
   }
   async setReferralPayoutSettings(input: unknown, actor: AuditActor = systemActor): Promise<ReferralPayoutSettings> {
     const data = this.adminFields(input);
@@ -1284,14 +1286,21 @@ export class PortalStore {
       if (data.paused !== true && data.paused !== false) invalid('Informe o estado da pausa: ligado ou desligado.');
       paused = data.paused as boolean;
     }
-    if (retentionDays == null && paused == null) invalid('Informe o prazo de retenção ou a pausa do piloto.');
+    let minimumCents: number | null = null;
+    if (data.minimumCents !== undefined) {
+      const value = Number(data.minimumCents);
+      if (!Number.isSafeInteger(value) || value < 0 || value > 10_000_000) invalid('O valor mínimo de repasse deve ser um número de centavos entre 0 e R$ 100.000,00.');
+      minimumCents = value;
+    }
+    if (retentionDays == null && paused == null && minimumCents == null) invalid('Informe o prazo de retenção, a pausa ou o valor mínimo do repasse.');
     const before = await this.referralPayoutSettings();
     return this.withTransaction(async store => {
       const now = new Date().toISOString();
       const save = (key: string, value: string) => store.sql.prepare('INSERT INTO referral_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by').run(key, value, now, actor.name);
       if (retentionDays != null) await save('retention_days', String(retentionDays));
       if (paused != null) await save('paused', paused ? '1' : '0');
-      await store.audit(actor, 'referral.payout_settings_updated', 'payout-settings', 'Repasse de indicação', { retentionDays: before.retentionDays, paused: before.paused }, { retentionDays: retentionDays ?? before.retentionDays, paused: paused ?? before.paused });
+      if (minimumCents != null) await save('minimum_cents', String(minimumCents));
+      await store.audit(actor, 'referral.payout_settings_updated', 'payout-settings', 'Repasse de indicação', { retentionDays: before.retentionDays, paused: before.paused, minimumCents: before.minimumCents }, { retentionDays: retentionDays ?? before.retentionDays, paused: paused ?? before.paused, minimumCents: minimumCents ?? before.minimumCents });
       return store.referralPayoutSettings();
     });
   }
@@ -1357,6 +1366,9 @@ export class PortalStore {
       if (existing) return { payout: await store.referralPayoutView(String(existing.id)), duplicate: true };
       const beneficiary = await store.sql.prepare('SELECT name FROM attendants WHERE id = ?').get(beneficiaryId);
       if (!beneficiary) throw new PortalError(404, 'Indicador beneficiário não encontrado.');
+      // F5: valor mínimo de repasse como configuração administrativa; 0 desativa a regra.
+      const { minimumCents } = await store.referralPayoutSettings();
+      if (minimumCents > 0 && amountCents < minimumCents) invalid(`A reserva fica abaixo do valor mínimo de repasse: ${money(minimumCents)}.`);
       const balances = await store.referralBalances(beneficiaryId);
       if (balances.availableCents < amountCents) invalid(`Saldo disponível insuficiente para esta reserva: ${money(balances.availableCents)}.`);
       const id = randomUUID(), now = new Date().toISOString();

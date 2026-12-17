@@ -23,7 +23,9 @@ export default function MinhasIndicacoes({ client, notify }: { client: PortalCli
   const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState<ReferralInviteCreated | null>(null);
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  // StrictMode (dev) mounts, unmounts and remounts the component: re-arm the
+  // ref on every mount so the async guards below never discard a response.
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const load = useCallback(async () => {
     setLoading(true); setError('');
     try { const value = await client.referralsMe(); if (mounted.current) setView(value); }

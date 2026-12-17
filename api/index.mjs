@@ -1602,8 +1602,10 @@ var PortalStore = class _PortalStore {
   }
   async referralPilotState() {
     const enabled = await this.referralPilotEnabledValue(this);
+    const slots = await this.referralSettingValue("slots_per_referrer");
+    const slotsParsed = slots == null ? NaN : Number(slots);
     const accounts = (await this.sql.prepare("SELECT p.account_id, a.name, p.enabled, p.valid_from, p.valid_to FROM referral_pilot_accounts p JOIN attendants a ON a.id = p.account_id ORDER BY a.name").all()).map((row) => ({ accountId: String(row.account_id), name: String(row.name), enabled: row.enabled === 1, validFrom: row.valid_from == null ? null : String(row.valid_from), validTo: row.valid_to == null ? null : String(row.valid_to) }));
-    return { enabled, accounts };
+    return { enabled, accounts, slotsPerReferrer: Number.isSafeInteger(slotsParsed) && slotsParsed >= 0 ? slotsParsed : 0 };
   }
   async setReferralPilot(input, actor = systemActor) {
     const data = this.adminFields(input);
@@ -1620,11 +1622,31 @@ var PortalStore = class _PortalStore {
         const enabledValue = item.enabled;
         if (enabledValue !== true && enabledValue !== false) invalid("Informe ligado ou desligado para cada conta do piloto.");
         if (!accountId || !await store.sql.prepare("SELECT id FROM attendants WHERE id = ?").get(accountId)) throw new PortalError(404, "Conta do piloto n\xE3o encontrada.");
-        await store.sql.prepare("INSERT INTO referral_pilot_accounts (account_id, enabled, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT(account_id) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at, updated_by = excluded.updated_by").run(accountId, enabledValue ? 1 : 0, now, actor.name);
+        const rawFrom = item.validFrom;
+        const rawTo = item.validTo;
+        const validFrom = rawFrom == null || rawFrom === "" ? null : typeof rawFrom === "string" && validDate(rawFrom) ? rawFrom : invalid("Data inicial do piloto inv\xE1lida. Use o formato AAAA-MM-DD.");
+        const validTo = rawTo == null || rawTo === "" ? null : typeof rawTo === "string" && validDate(rawTo) ? rawTo : invalid("Data final do piloto inv\xE1lida. Use o formato AAAA-MM-DD.");
+        if (validFrom != null && validTo != null && validFrom > validTo) invalid("A janela do piloto precisa come\xE7ar antes do fim.");
+        await store.sql.prepare("INSERT INTO referral_pilot_accounts (account_id, enabled, valid_from, valid_to, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(account_id) DO UPDATE SET enabled = excluded.enabled, valid_from = excluded.valid_from, valid_to = excluded.valid_to, updated_at = excluded.updated_at, updated_by = excluded.updated_by").run(accountId, enabledValue ? 1 : 0, validFrom, validTo, now, actor.name);
       }
-      await store.audit(actor, "referral.pilot_updated", "pilot", "Piloto de indica\xE7\xE3o", { enabled: before.enabled, accounts: before.accounts.length }, { enabled: pilotEnabled, accounts: accounts.length });
+      let slotsPerReferrer = null;
+      if (data.slotsPerReferrer !== void 0) {
+        const value = Number(data.slotsPerReferrer);
+        if (!Number.isSafeInteger(value) || value < 0 || value > 1e4) invalid("O limite de vagas por indicador deve ser um n\xFAmero inteiro entre 0 e 10000.");
+        slotsPerReferrer = value;
+      }
+      if (slotsPerReferrer != null) await store.sql.prepare("INSERT INTO referral_settings (key, value, updated_at, updated_by) VALUES ('slots_per_referrer', ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by").run(String(slotsPerReferrer), now, actor.name);
+      await store.audit(actor, "referral.pilot_updated", "pilot", "Piloto de indica\xE7\xE3o", { enabled: before.enabled, accounts: before.accounts.length, slotsPerReferrer: before.slotsPerReferrer }, { enabled: pilotEnabled, accounts: accounts.length, slotsPerReferrer: slotsPerReferrer ?? before.slotsPerReferrer });
       return store.referralPilotState();
     });
+  }
+  /** Janela do piloto por conta (F5): sem datas a conta vale sempre; com datas, o dia civil de São Paulo deve estar dentro. */
+  referralWindowOpen(pilot, accountId, day) {
+    const account = pilot.accounts.find((item) => item.accountId === accountId);
+    if (!account || !account.enabled) return false;
+    if (account.validFrom != null && day < account.validFrom) return false;
+    if (account.validTo != null && day > account.validTo) return false;
+    return true;
   }
   async createReferralInvite(auth) {
     const profile = await this.profile(auth);
@@ -1632,6 +1654,7 @@ var PortalStore = class _PortalStore {
     const pilot = await this.referralPilotState();
     if (!pilot.enabled) throw new PortalError(403, "O piloto de indica\xE7\xE3o est\xE1 desligado. A administra\xE7\xE3o precisa lig\xE1-lo para criar convites.");
     if (!pilot.accounts.some((item) => item.accountId === auth.id && item.enabled)) throw new PortalError(403, "Esta conta ainda n\xE3o est\xE1 habilitada no piloto de indica\xE7\xE3o.");
+    if (!this.referralWindowOpen(pilot, auth.id, saoPauloCivilDay((/* @__PURE__ */ new Date()).toISOString()))) throw new PortalError(403, "A janela do piloto desta conta est\xE1 fechada hoje. A administra\xE7\xE3o precisa reabrir as datas do piloto.");
     const token = randomBytes(32).toString("base64url");
     const createdAt = /* @__PURE__ */ new Date();
     const expiresAt = new Date(createdAt.getTime() + REFERRAL_INVITE_TTL_DAYS * 864e5).toISOString();
@@ -1748,6 +1771,11 @@ var PortalStore = class _PortalStore {
       const pilot = await store.referralPilotState();
       if (!pilot.enabled) throw new PortalError(403, "O piloto de indica\xE7\xE3o est\xE1 desligado.");
       if (!pilot.accounts.some((item) => item.accountId === String(referrer.id) && item.enabled)) throw new PortalError(403, "O indicador n\xE3o est\xE1 habilitado no piloto.");
+      if (!store.referralWindowOpen(pilot, String(referrer.id), saoPauloCivilDay((/* @__PURE__ */ new Date()).toISOString()))) throw new PortalError(403, "O indicador est\xE1 fora da janela do piloto de indica\xE7\xE3o. Reabra as datas do piloto para aprovar.");
+      if (pilot.slotsPerReferrer > 0) {
+        const used = await store.sql.prepare("SELECT COUNT(*) AS total FROM referrals WHERE referrer_id = ?").get(String(referrer.id));
+        if (Number(used?.total ?? 0) >= pilot.slotsPerReferrer) throw new PortalError(409, `Vagas de indica\xE7\xE3o esgotadas para este indicador: limite de ${pilot.slotsPerReferrer}.`);
+      }
       let ancestorId = String(referrer.id);
       const seen = /* @__PURE__ */ new Set();
       let cycle = false;
@@ -1876,6 +1904,10 @@ var PortalStore = class _PortalStore {
     if (await this.sql.prepare("SELECT id FROM referral_commissions WHERE idempotency_key = ?").get(idempotencyKey)) return;
     if ((await this.referralPayoutSettings()).paused) {
       await this.sql.prepare(`INSERT INTO referral_commissions (id, sale_id, order_id, referral_id, beneficiary_id, invitee_id, rule_id, confirmed_at, base_cents, rate_bps, kind, amount_cents, status, idempotency_key, note, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 'credit', 0, 'review', ?, 'Piloto de indica\xE7\xE3o pausado: novo cr\xE9dito n\xE3o lan\xE7ado.', ?)`).run(randomUUID2(), args.saleId, args.orderId, referralId, beneficiaryId, args.accountId, args.confirmedAt ?? null, args.amountCents, idempotencyKey, (/* @__PURE__ */ new Date()).toISOString());
+      return;
+    }
+    if (args.confirmedAt != null && !this.referralWindowOpen(await this.referralPilotState(), beneficiaryId, saoPauloCivilDay(args.confirmedAt))) {
+      await this.sql.prepare(`INSERT INTO referral_commissions (id, sale_id, order_id, referral_id, beneficiary_id, invitee_id, rule_id, confirmed_at, base_cents, rate_bps, kind, amount_cents, status, idempotency_key, note, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 'credit', 0, 'review', ?, 'Venda confirmada fora da janela do piloto de indica\xE7\xE3o.', ?)`).run(randomUUID2(), args.saleId, args.orderId, referralId, beneficiaryId, args.accountId, args.confirmedAt, args.amountCents, idempotencyKey, (/* @__PURE__ */ new Date()).toISOString());
       return;
     }
     const rate = args.confirmedAt == null ? null : await this.referralRuleAt(args.confirmedAt);

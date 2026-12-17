@@ -635,3 +635,70 @@ test('F5: rota HTTP publica o mínimo e recusa a reserva abaixo dele', async t =
   const equal = await call('/api/admin/referrals/payouts', adminKey, { method: 'POST', body: JSON.stringify({ beneficiaryId: ana.id, amount: '25,00', requestKey: 'f5-http-equal-min' }) });
   assert.equal(equal.status, 201, await equal.clone().text());
 });
+// ---- F5 — janela do piloto e limite de vagas (item 1) ----
+
+test('F5: janela do piloto bloqueia convite e aprovação fora das datas e reabre dentro delas', async t => {
+  const { store, call, ana } = await sqliteFixture(t);
+  await store.setReferralPilot({ enabled: true, accounts: [{ accountId: ana.id, enabled: true, validFrom: '2026-12-01', validTo: '2026-12-31' }] }, f5Actor);
+  const invite = await createInvite(call);
+  await store.setReferralPilot({ enabled: true, accounts: [{ accountId: ana.id, enabled: true, validFrom: '2027-01-01', validTo: '2027-12-31' }] }, f5Actor);
+  assert.equal((await call('/api/referrals/invites', anaToken, { method: 'POST' })).status, 403);
+  await applyInvite(call, invite.token, { name: 'Bruno Janela', contact: 'bruno-janela@example.com', policyAccepted: true });
+  const view = await adminView(call);
+  const application = view.applications.find(item => item.candidateName === 'Bruno Janela');
+  assert.ok(application);
+  assert.equal((await call(`/api/admin/referrals/applications/${application.id}/approve`, adminKey, { method: 'POST', body: '{}' })).status, 403);
+  await store.setReferralPilot({ enabled: true, accounts: [{ accountId: ana.id, enabled: true, validFrom: '2026-12-01', validTo: '2026-12-31' }] }, f5Actor);
+  assert.equal((await call(`/api/admin/referrals/applications/${application.id}/approve`, adminKey, { method: 'POST', body: '{}' })).status, 200);
+  const state = await store.referralPilotState();
+  assert.equal(state.accounts.find(item => item.accountId === ana.id)?.validFrom, '2026-12-01');
+  assert.equal(state.accounts.find(item => item.accountId === ana.id)?.validTo, '2026-12-31');
+});
+
+test('F5: venda confirmada dentro da janela credita mesmo com a prova recebida depois do fim', async t => {
+  const { store, ana, brunoId } = await f4Setup(t);
+  await store.setReferralPilot({ enabled: true, accounts: [{ accountId: ana.id, enabled: true, validFrom: '2026-12-01', validTo: '2026-12-15' }] }, f5Actor);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  const my = await store.myReferrals({ id: ana.id });
+  assert.equal(my.balances.netCreditedCents, 2500);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-16T15:00:00.000Z', orderId: randomUUID() });
+  const after = await store.myReferrals({ id: ana.id });
+  assert.equal(after.balances.netCreditedCents, 2500);
+  const review = after.earnings.filter(item => item.kind === 'credit' && item.status === 'review');
+  assert.equal(review.length, 1);
+  assert.match(review[0].note, /fora da janela/);
+});
+
+test('F5: limite de vagas resolve a última vaga entre duas aprovações simultâneas', async t => {
+  const { store, call, ana } = await sqliteFixture(t);
+  await store.setReferralPilot({ enabled: true, accounts: [{ accountId: ana.id, enabled: true }], slotsPerReferrer: 1 }, f5Actor);
+  const first = await createInvite(call);
+  const second = await createInvite(call);
+  await applyInvite(call, first.token, { name: 'Bruno Vaga A', contact: 'bruno-vaga-a@example.com', policyAccepted: true });
+  await applyInvite(call, second.token, { name: 'Bruno Vaga B', contact: 'bruno-vaga-b@example.com', policyAccepted: true });
+  const view = await adminView(call);
+  const ids = view.applications.filter(item => item.state === 'pending').map(item => item.id);
+  assert.equal(ids.length, 2);
+  const results = await Promise.all(ids.map(id => call(`/api/admin/referrals/applications/${id}/approve`, adminKey, { method: 'POST', body: '{}' })));
+  assert.deepEqual(results.map(item => item.status).sort(), [200, 409]);
+  const grid = await adminView(call);
+  assert.equal(grid.grid.length, 1);
+  assert.equal((await store.referralPilotState()).slotsPerReferrer, 1);
+});
+
+test('F5: vagas ilimitadas (0) aprovam duas indicações e contas sem datas permanecem abertas', async t => {
+  const { store, call, ana } = await sqliteFixture(t);
+  await enablePilot(call, ana.id);
+  assert.equal((await store.referralPilotState()).slotsPerReferrer, 0);
+  assert.equal((await store.referralPilotState()).accounts.find(item => item.accountId === ana.id)?.validFrom, null);
+  const first = await createInvite(call);
+  const second = await createInvite(call);
+  await applyInvite(call, first.token, { name: 'Bruno Livre A', contact: 'bruno-livre-a@example.com', policyAccepted: true });
+  await applyInvite(call, second.token, { name: 'Bruno Livre B', contact: 'bruno-livre-b@example.com', policyAccepted: true });
+  const view = await adminView(call);
+  const ids = view.applications.filter(item => item.state === 'pending').map(item => item.id);
+  const results = await Promise.all(ids.map(id => call(`/api/admin/referrals/applications/${id}/approve`, adminKey, { method: 'POST', body: '{}' })));
+  assert.deepEqual(results.map(item => item.status), [200, 200]);
+  const grid = await adminView(call);
+  assert.equal(grid.grid.length, 2);
+});

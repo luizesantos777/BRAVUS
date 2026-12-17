@@ -15,7 +15,8 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
   const [loadError, setLoadError] = useState('');
   const [search, setSearch] = useState('');
   const [pilotEnabled, setPilotEnabled] = useState(false);
-  const [pilotAccounts, setPilotAccounts] = useState<Record<string, boolean>>({});
+  const [pilotAccounts, setPilotAccounts] = useState<Record<string, { enabled: boolean; validFrom: string; validTo: string }>>({});
+  const [slotsInput, setSlotsInput] = useState('');
   const [approval, setApproval] = useState<ReferralApproval | null>(null);
   const [rejectId, setRejectId] = useState(''), [reason, setReason] = useState('');
   const [rateInput, setRateInput] = useState(''), [validFromInput, setValidFromInput] = useState('');
@@ -30,7 +31,8 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
       const view = await client.referrals(query);
       setData(view); setLoadError('');
       setPilotEnabled(view.pilot.enabled);
-      setPilotAccounts(Object.fromEntries(view.pilot.accounts.map(item => [item.accountId, item.enabled])));
+      setPilotAccounts(Object.fromEntries(view.pilot.accounts.map(item => [item.accountId, { enabled: item.enabled, validFrom: item.validFrom ?? '', validTo: item.validTo ?? '' }])));
+      setSlotsInput(view.pilot.slotsPerReferrer > 0 ? String(view.pilot.slotsPerReferrer) : '');
       setRetentionInput(String(view.settings.retentionDays)); setPausedInput(view.settings.paused);
     setMinimumInput(view.settings.minimumCents > 0 ? (view.settings.minimumCents / 100).toFixed(2).replace('.', ',') : '');
     } catch (cause) { setLoadError(cause instanceof ApiError ? cause.message : 'Não foi possível carregar as indicações.'); }
@@ -42,7 +44,7 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
 
   async function savePilot() {
     await run(async () => {
-      await client.setReferralPilot({ enabled: pilotEnabled, accounts: Object.entries(pilotAccounts).map(([accountId, enabled]) => ({ accountId, enabled })) });
+      await client.setReferralPilot({ enabled: pilotEnabled, accounts: Object.entries(pilotAccounts).map(([accountId, item]) => ({ accountId, enabled: item.enabled, ...(item.validFrom ? { validFrom: item.validFrom } : {}), ...(item.validTo ? { validTo: item.validTo } : {}) })), slotsPerReferrer: slotsInput.trim() === '' ? 0 : Number(slotsInput) });
       await load();
     }, 'Piloto de indicação atualizado.');
   }
@@ -76,11 +78,17 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
 
   return <>
     <section className="panel">
-      <div className="admin-heading"><div><h2>Piloto de indicação</h2><p className="section-description">A funcionalidade começa desligada. Ligue o piloto e habilite as contas que podem convidar e receber indicações.</p></div>
+      <div className="admin-heading"><div><h2>Piloto de indicação</h2><p className="section-description">A funcionalidade começa desligada. Ligue o piloto e habilite as contas que podem convidar e receber indicações. Contas elegíveis convidam e aprovam dentro da janela opcional (sem datas a conta vale sempre). Contam para o limite de vagas: vínculos aprovados do indicador; convites criados e solicitações pendentes não contam.</p></div>
         <button className="button secondary" disabled={busy} onClick={() => void load()}><RefreshCw size={14} />Atualizar</button></div>
       {loadError && <p className="admin-alert" role="alert">{loadError}</p>}
       <label><input type="checkbox" checked={pilotEnabled} disabled={busy} onChange={event => setPilotEnabled(event.target.checked)} /> Piloto ligado</label>
-      <div className="form-grid">{attendants.map(item => <label key={item.id}><input type="checkbox" checked={pilotAccounts[item.id] ?? false} disabled={busy} onChange={event => setPilotAccounts(current => ({ ...current, [item.id]: event.target.checked }))} /> {item.name}</label>)}</div>
+      <label>Limite de vagas por indicador (0 = ilimitado)<input aria-label="Limite de vagas por indicador" inputMode="numeric" value={slotsInput} onChange={event => setSlotsInput(event.target.value.replace(/[^0-9]/g, ''))} placeholder="0" /></label>
+      <div className="table-scroll"><table><thead><tr><th>Conta</th><th>No piloto</th><th>Início da janela</th><th>Fim da janela</th></tr></thead><tbody>
+        {attendants.map(item => <tr key={item.id}><td><strong>{item.name}</strong></td>
+          <td><input type="checkbox" aria-label={`${item.name} no piloto`} checked={pilotAccounts[item.id]?.enabled ?? false} disabled={busy} onChange={event => setPilotAccounts(current => ({ ...current, [item.id]: { enabled: event.target.checked, validFrom: current[item.id]?.validFrom ?? '', validTo: current[item.id]?.validTo ?? '' } }))} /></td>
+          <td><input aria-label={`Início da janela de ${item.name}`} type="date" value={pilotAccounts[item.id]?.validFrom ?? ''} disabled={busy} onChange={event => setPilotAccounts(current => ({ ...current, [item.id]: { enabled: current[item.id]?.enabled ?? false, validFrom: event.target.value, validTo: current[item.id]?.validTo ?? '' } }))} /></td>
+          <td><input aria-label={`Fim da janela de ${item.name}`} type="date" value={pilotAccounts[item.id]?.validTo ?? ''} disabled={busy} onChange={event => setPilotAccounts(current => ({ ...current, [item.id]: { enabled: current[item.id]?.enabled ?? false, validFrom: current[item.id]?.validFrom ?? '', validTo: event.target.value } }))} /></td></tr>)}
+      </tbody></table></div>
       <button className="button primary" disabled={busy} onClick={() => void savePilot()}>{busy ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}Salvar piloto</button>
     </section>
     <section className="panel">

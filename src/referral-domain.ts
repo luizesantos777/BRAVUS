@@ -67,7 +67,7 @@ export interface ReferralPilotAccount {
   validTo: string | null;
 }
 
-export interface ReferralPilotState { enabled: boolean; accounts: ReferralPilotAccount[] }
+export interface ReferralPilotState { enabled: boolean; accounts: ReferralPilotAccount[]; slotsPerReferrer: number }
 
 export interface ReferralAdminView {
   pilot: ReferralPilotState;
@@ -159,7 +159,7 @@ export interface ReferralApproval {
   duplicate: boolean;
 }
 
-export interface ReferralPilotInput { enabled: boolean; accounts?: Array<{ accountId: string; enabled: boolean }> }
+export interface ReferralPilotInput { enabled: boolean; accounts?: Array<{ accountId: string; enabled: boolean; validFrom?: string | null; validTo?: string | null }>; slotsPerReferrer?: number }
 
 /** 32 random bytes encoded as base64url. */
 export const REFERRAL_INVITE_TOKEN_LENGTH = 43;

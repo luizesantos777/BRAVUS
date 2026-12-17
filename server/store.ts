@@ -940,8 +940,10 @@ export class PortalStore {
   }
   async referralPilotState(): Promise<ReferralPilotState> {
     const enabled = await this.referralPilotEnabledValue(this);
+    const slots = await this.referralSettingValue('slots_per_referrer');
+    const slotsParsed = slots == null ? NaN : Number(slots);
     const accounts = (await this.sql.prepare('SELECT p.account_id, a.name, p.enabled, p.valid_from, p.valid_to FROM referral_pilot_accounts p JOIN attendants a ON a.id = p.account_id ORDER BY a.name').all()).map(row => ({ accountId: String(row.account_id), name: String(row.name), enabled: row.enabled === 1, validFrom: row.valid_from == null ? null : String(row.valid_from), validTo: row.valid_to == null ? null : String(row.valid_to) }));
-    return { enabled, accounts };
+    return { enabled, accounts, slotsPerReferrer: Number.isSafeInteger(slotsParsed) && slotsParsed >= 0 ? slotsParsed : 0 };
   }
   async setReferralPilot(input: unknown, actor: AuditActor = systemActor): Promise<ReferralPilotState> {
     const data = this.adminFields(input);
@@ -958,11 +960,33 @@ export class PortalStore {
         const enabledValue = (item as { enabled?: unknown }).enabled;
         if (enabledValue !== true && enabledValue !== false) invalid('Informe ligado ou desligado para cada conta do piloto.');
         if (!accountId || !await store.sql.prepare('SELECT id FROM attendants WHERE id = ?').get(accountId)) throw new PortalError(404, 'Conta do piloto não encontrada.');
-        await store.sql.prepare('INSERT INTO referral_pilot_accounts (account_id, enabled, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT(account_id) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at, updated_by = excluded.updated_by').run(accountId, enabledValue ? 1 : 0, now, actor.name);
+        // Janela opcional da conta (F5): sem datas a conta vale sempre; com datas, o dia
+        // civil de São Paulo precisa estar dentro do intervalo ao criar convites e aprovar.
+        const rawFrom = (item as { validFrom?: unknown }).validFrom;
+        const rawTo = (item as { validTo?: unknown }).validTo;
+        const validFrom = rawFrom == null || rawFrom === '' ? null : typeof rawFrom === 'string' && validDate(rawFrom) ? rawFrom : invalid('Data inicial do piloto inválida. Use o formato AAAA-MM-DD.');
+        const validTo = rawTo == null || rawTo === '' ? null : typeof rawTo === 'string' && validDate(rawTo) ? rawTo : invalid('Data final do piloto inválida. Use o formato AAAA-MM-DD.');
+        if (validFrom != null && validTo != null && validFrom > validTo) invalid('A janela do piloto precisa começar antes do fim.');
+        await store.sql.prepare('INSERT INTO referral_pilot_accounts (account_id, enabled, valid_from, valid_to, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(account_id) DO UPDATE SET enabled = excluded.enabled, valid_from = excluded.valid_from, valid_to = excluded.valid_to, updated_at = excluded.updated_at, updated_by = excluded.updated_by').run(accountId, enabledValue ? 1 : 0, validFrom, validTo, now, actor.name);
       }
-      await store.audit(actor, 'referral.pilot_updated', 'pilot', 'Piloto de indicação', { enabled: before.enabled, accounts: before.accounts.length }, { enabled: pilotEnabled, accounts: accounts.length });
+      let slotsPerReferrer: number | null = null;
+      if (data.slotsPerReferrer !== undefined) {
+        const value = Number(data.slotsPerReferrer);
+        if (!Number.isSafeInteger(value) || value < 0 || value > 10000) invalid('O limite de vagas por indicador deve ser um número inteiro entre 0 e 10000.');
+        slotsPerReferrer = value;
+      }
+      if (slotsPerReferrer != null) await store.sql.prepare("INSERT INTO referral_settings (key, value, updated_at, updated_by) VALUES ('slots_per_referrer', ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by").run(String(slotsPerReferrer), now, actor.name);
+      await store.audit(actor, 'referral.pilot_updated', 'pilot', 'Piloto de indicação', { enabled: before.enabled, accounts: before.accounts.length, slotsPerReferrer: before.slotsPerReferrer }, { enabled: pilotEnabled, accounts: accounts.length, slotsPerReferrer: slotsPerReferrer ?? before.slotsPerReferrer });
       return store.referralPilotState();
     });
+  }
+  /** Janela do piloto por conta (F5): sem datas a conta vale sempre; com datas, o dia civil de São Paulo deve estar dentro. */
+  private referralWindowOpen(pilot: ReferralPilotState, accountId: string, day: string): boolean {
+    const account = pilot.accounts.find(item => item.accountId === accountId);
+    if (!account || !account.enabled) return false;
+    if (account.validFrom != null && day < account.validFrom) return false;
+    if (account.validTo != null && day > account.validTo) return false;
+    return true;
   }
   async createReferralInvite(auth: Authenticated): Promise<ReferralInviteCreated> {
     const profile = await this.profile(auth);
@@ -970,6 +994,7 @@ export class PortalStore {
     const pilot = await this.referralPilotState();
     if (!pilot.enabled) throw new PortalError(403, 'O piloto de indicação está desligado. A administração precisa ligá-lo para criar convites.');
     if (!pilot.accounts.some(item => item.accountId === auth.id && item.enabled)) throw new PortalError(403, 'Esta conta ainda não está habilitada no piloto de indicação.');
+    if (!this.referralWindowOpen(pilot, auth.id, saoPauloCivilDay(new Date().toISOString()))) throw new PortalError(403, 'A janela do piloto desta conta está fechada hoje. A administração precisa reabrir as datas do piloto.');
     const token = randomBytes(32).toString('base64url');
     const createdAt = new Date();
     const expiresAt = new Date(createdAt.getTime() + REFERRAL_INVITE_TTL_DAYS * 86_400_000).toISOString();
@@ -1080,6 +1105,14 @@ export class PortalStore {
       const pilot = await store.referralPilotState();
       if (!pilot.enabled) throw new PortalError(403, 'O piloto de indicação está desligado.');
       if (!pilot.accounts.some(item => item.accountId === String(referrer.id) && item.enabled)) throw new PortalError(403, 'O indicador não está habilitado no piloto.');
+      if (!store.referralWindowOpen(pilot, String(referrer.id), saoPauloCivilDay(new Date().toISOString()))) throw new PortalError(403, 'O indicador está fora da janela do piloto de indicação. Reabra as datas do piloto para aprovar.');
+      // Limite de vagas por indicador (F5): vínculos aprovados consomem vaga; convites
+      // criados e solicitações pendentes não contam. 0 = ilimitado. A corrida pela
+      // última vaga é resolvida pela transação serializada abaixo.
+      if (pilot.slotsPerReferrer > 0) {
+        const used = await store.sql.prepare('SELECT COUNT(*) AS total FROM referrals WHERE referrer_id = ?').get(String(referrer.id));
+        if (Number(used?.total ?? 0) >= pilot.slotsPerReferrer) throw new PortalError(409, `Vagas de indicação esgotadas para este indicador: limite de ${pilot.slotsPerReferrer}.`);
+      }
       // Cycles are impossible while the invitee is a new account, but the chain check
       // keeps the rule enforced if a link is ever corrected manually (escopo §3.5).
       let ancestorId: string | null = String(referrer.id);
@@ -1204,6 +1237,13 @@ export class PortalStore {
     if ((await this.referralPayoutSettings()).paused) {
       await this.sql.prepare(`INSERT INTO referral_commissions (id, sale_id, order_id, referral_id, beneficiary_id, invitee_id, rule_id, confirmed_at, base_cents, rate_bps, kind, amount_cents, status, idempotency_key, note, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 'credit', 0, 'review', ?, 'Piloto de indicação pausado: novo crédito não lançado.', ?)`)
         .run(randomUUID(), args.saleId, args.orderId, referralId, beneficiaryId, args.accountId, args.confirmedAt ?? null, args.amountCents, idempotencyKey, new Date().toISOString());
+      return;
+    }
+    // Janela do piloto decidida pelo confirmedAt (F5): venda confirmada dentro da janela
+    // continua elegível mesmo quando a prova chega depois do encerramento.
+    if (args.confirmedAt != null && !this.referralWindowOpen(await this.referralPilotState(), beneficiaryId, saoPauloCivilDay(args.confirmedAt))) {
+      await this.sql.prepare(`INSERT INTO referral_commissions (id, sale_id, order_id, referral_id, beneficiary_id, invitee_id, rule_id, confirmed_at, base_cents, rate_bps, kind, amount_cents, status, idempotency_key, note, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 'credit', 0, 'review', ?, 'Venda confirmada fora da janela do piloto de indicação.', ?)`)
+        .run(randomUUID(), args.saleId, args.orderId, referralId, beneficiaryId, args.accountId, args.confirmedAt, args.amountCents, idempotencyKey, new Date().toISOString());
       return;
     }
     const rate = args.confirmedAt == null ? null : await this.referralRuleAt(args.confirmedAt);

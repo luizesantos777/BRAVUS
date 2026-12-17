@@ -108,6 +108,6 @@ export function referralPayoutsCsv(payouts: ReferralPayoutView[]): string {
   const text = (value: string) => '"' + (/^[\s]*[=+\-@]/.test(value) ? "'" + value : value).replaceAll('"', '""') + '"';
   const stateLabel = (state: ReferralPayoutState) => state === 'confirmed' ? 'Pago' : state === 'cancelled' ? 'Cancelado' : state === 'review' ? 'Em revisão' : 'Reservado';
   const cents = (value: number) => (value / 100).toFixed(2).replace('.', ',');
-  const headings = ['Indicador', 'Valor', 'Estado', 'Referência externa', 'Comprovante', 'Reservado em', 'Confirmado em'];
-  return '\uFEFF' + [headings.map(text).join(';'), ...payouts.map(payout => [text(payout.beneficiaryName), cents(payout.amountCents), text(stateLabel(payout.state)), text(payout.externalReference ?? ''), text(payout.receiptNote), payout.reservedAt, payout.confirmedAt ?? ''].join(';'))].join('\r\n') + '\r\n';
+  const headings = ['Indicador', 'Valor', 'Estado', 'Referência externa', 'Comprovante', 'Responsável', 'Destino', 'Lote', 'Reservado em', 'Confirmado em'];
+  return '\uFEFF' + [headings.map(text).join(';'), ...payouts.map(payout => [text(payout.beneficiaryName), cents(payout.amountCents), text(stateLabel(payout.state)), text(payout.externalReference ?? ''), text(payout.receiptNote), text(payout.responsible), text(payout.destination), text(payout.batchId), payout.reservedAt, payout.confirmedAt ?? ''].join(';'))].join('\r\n') + '\r\n';
 }

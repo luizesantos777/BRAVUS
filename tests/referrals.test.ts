@@ -15,6 +15,7 @@ import { libsqlDatabase } from '../server/turso-database.ts';
 import type { VerifiedCheckoutSale } from '../server/checkout-sales.ts';
 import { businessToday } from '../src/domain.ts';
 import type { ReferralAdminView, ReferralApproval, ReferralMyView, ReferralPublicInvite } from '../src/referral-domain.ts';
+import { referralPayoutsCsv } from '../src/admin-domain.ts';
 
 const adminKey = 'fixture_referrals_admin_012345678901234567890123456789';
 const anaToken = 'fixture_referrals_ana_012345678901234567890123456789';
@@ -753,4 +754,91 @@ test('F5: teto 0 preserva o crédito automático e a rota HTTP publica o teto', 
   const view = await adminView(call);
   assert.equal(view.costCap.capCents, 0);
   assert.equal(view.costCap.fundedBy, 'BRAVUS');
+});
+
+// ---- F5 — repasse: responsável, destino, lote e conciliação (item 3) ----
+
+test('F5: confirmação registra responsável, destino e lote na vista e no CSV', async t => {
+  const { store, call, ana, brunoId } = await f4Setup(t);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  const reserved = await call('/api/admin/referrals/payouts', adminKey, { method: 'POST', body: JSON.stringify({ beneficiaryId: ana.id, amount: '25,00', requestKey: 'f5-resp-reserve' }) });
+  assert.equal(reserved.status, 201, await reserved.clone().text());
+  const payout = ((await reserved.json()) as { payout: { id: string } }).payout;
+  const confirmed = await call(`/api/admin/referrals/payouts/${payout.id}/confirm`, adminKey, { method: 'POST', body: JSON.stringify({ externalReference: 'EXT-RESP-1', receiptNote: 'PIX fictício', responsible: 'Financeiro BRAVUS', destination: 'PIX conta BRAVUS', batchId: '2026-12' }) });
+  assert.equal(confirmed.status, 200, await confirmed.clone().text());
+  const view = ((await confirmed.json()) as { payout: Record<string, unknown> }).payout;
+  assert.equal(view.responsible, 'Financeiro BRAVUS');
+  assert.equal(view.destination, 'PIX conta BRAVUS');
+  assert.equal(view.batchId, '2026-12');
+  const csv = referralPayoutsCsv(await store.referralPayoutsForExport());
+  assert.match(csv, /Financeiro BRAVUS/);
+  assert.match(csv, /PIX conta BRAVUS/);
+  assert.match(csv, /2026-12/);
+});
+
+test('F5: conciliação por lote agrupa confirmados e separa sem lote', async t => {
+  const { store, call, ana, brunoId } = await f4Setup(t);
+  await recordSale(store, { accountId: brunoId, amountCents: 200000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  for (const [amount, batch, ref] of [['25,00', '2026-12', 'EXT-CONC-1'], ['25,00', '2026-12', 'EXT-CONC-2'], ['25,00', '', 'EXT-CONC-3']] as const) {
+    const reserved = await call('/api/admin/referrals/payouts', adminKey, { method: 'POST', body: JSON.stringify({ beneficiaryId: ana.id, amount, requestKey: `f5-conc-${ref}` }) });
+    assert.equal(reserved.status, 201, await reserved.clone().text());
+    const payout = ((await reserved.json()) as { payout: { id: string } }).payout;
+    const confirmed = await call(`/api/admin/referrals/payouts/${payout.id}/confirm`, adminKey, { method: 'POST', body: JSON.stringify({ externalReference: ref, receiptNote: 'PIX fictício', batchId: batch }) });
+    assert.equal(confirmed.status, 200, await confirmed.clone().text());
+  }
+  const view = await adminView(call);
+  assert.equal(view.reconciliation.length, 2);
+  const batched = view.reconciliation.find(row => row.batch === '2026-12');
+  assert.ok(batched);
+  assert.equal(batched.payoutCount, 2);
+  assert.equal(batched.paidCents, 5000);
+  const loose = view.reconciliation.find(row => row.batch === 'Sem lote');
+  assert.ok(loose);
+  assert.equal(loose.payoutCount, 1);
+  assert.equal(loose.paidCents, 2500);
+});
+
+test('F5: periodicidade de repasse configura e a pausa mantém reservas e conciliação', async t => {
+  const { store, call, ana, brunoId } = await f4Setup(t);
+  await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T15:00:00.000Z' });
+  const published = await call('/api/admin/referrals/settings', adminKey, { method: 'POST', body: JSON.stringify({ periodDays: 30 }) });
+  assert.equal(published.status, 200, await published.clone().text());
+  assert.equal(((await published.json()) as { periodDays: number }).periodDays, 30);
+  const bad = await call('/api/admin/referrals/settings', adminKey, { method: 'POST', body: JSON.stringify({ periodDays: 3651 }) });
+  assert.equal(bad.status, 400);
+  await call('/api/admin/referrals/settings', adminKey, { method: 'POST', body: JSON.stringify({ paused: true }) });
+  const reserved = await call('/api/admin/referrals/payouts', adminKey, { method: 'POST', body: JSON.stringify({ beneficiaryId: ana.id, amount: '25,00', requestKey: 'f5-pause-reserve' }) });
+  assert.equal(reserved.status, 201, await reserved.clone().text());
+  const payout = ((await reserved.json()) as { payout: { id: string } }).payout;
+  const confirmed = await call(`/api/admin/referrals/payouts/${payout.id}/confirm`, adminKey, { method: 'POST', body: JSON.stringify({ externalReference: 'EXT-PAUSE-1', receiptNote: 'PIX fictício', batchId: '2026-12' }) });
+  assert.equal(confirmed.status, 200, await confirmed.clone().text());
+  const view = await adminView(call);
+  assert.equal(view.settings.periodDays, 30);
+  assert.equal(view.settings.paused, true);
+  assert.equal(view.reconciliation.find(row => row.batch === '2026-12')?.paidCents, 2500);
+});
+
+test('F5: migração aditiva preserva repasses anteriores ao reabrir o banco', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bravus-f5-mig-'));
+  const path = join(dir, 'bravus-f5.sqlite');
+  const first = await PortalStore.open(path);
+  const ana = await first.createAttendant('Ana Indicadora', 5000, anaToken);
+  await first.sql.prepare("INSERT INTO referral_payouts (id, beneficiary_id, amount_cents, state, external_reference, receipt_note, reserved_at, idempotency_key, note, created_at, updated_by) VALUES ('pay-legacy', ?, 2000, 'reserved', NULL, '', '2026-12-01T10:00:00.000Z', 'mig-legacy', '', '2026-12-01T10:00:00.000Z', 'admin')").run(ana.id);
+  first.close();
+  const second = await PortalStore.open(path);
+  t.after(() => { second.close(); rmSync(dir, { recursive: true, force: true }); });
+  const columns = new Set((await second.sql.prepare('PRAGMA table_info(referral_payouts)').all()).map(column => String(column.name)));
+  assert.ok(columns.has('responsible'));
+  assert.ok(columns.has('destination'));
+  assert.ok(columns.has('batch_id'));
+  const [legacy] = await second.referralPayoutsForExport();
+  assert.equal(legacy.id, 'pay-legacy');
+  assert.equal(legacy.responsible, '');
+  assert.equal(legacy.destination, '');
+  assert.equal(legacy.batchId, '');
+  const confirmed = await second.confirmReferralPayout(legacy.id, { externalReference: 'EXT-LEGACY-1', receiptNote: 'comprovante', responsible: 'Financeiro', destination: 'PIX', batchId: '2026-11' }, f5Actor);
+  assert.equal(confirmed.duplicate, false);
+  assert.equal(confirmed.payout.responsible, 'Financeiro');
+  assert.equal(confirmed.payout.destination, 'PIX');
+  assert.equal(confirmed.payout.batchId, '2026-11');
 });

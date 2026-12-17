@@ -17,7 +17,7 @@ import { applyRequestedPartnerTariff } from './partner-tariff-migration.ts';
 import { isPdfReceipt } from '../src/receipt-types.ts';
 import type { VerifiedCheckoutSale } from './checkout-sales.ts';
 import { normalizeReferralContact, referralCreditCents, REFERRAL_INVITE_TTL_DAYS, REFERRAL_INVITE_TOKEN_LENGTH, saoPauloCivilDay } from '../src/referral-domain.ts';
-import type { ReferralAdminView, ReferralApplicationView, ReferralApproval, ReferralEarningView, ReferralGridRow, ReferralInviteCreated, ReferralInviteState, ReferralInviteView, ReferralMyView, ReferralPilotState, ReferralPublicInvite, ReferralRuleState, ReferralRuleView, ReferralBalances, ReferralBeneficiaryBalance, ReferralPayoutSettings, ReferralPayoutView, ReferralCostSettings } from '../src/referral-domain.ts';
+import type { ReferralAdminView, ReferralApplicationView, ReferralApproval, ReferralEarningView, ReferralGridRow, ReferralInviteCreated, ReferralInviteState, ReferralInviteView, ReferralMyView, ReferralPilotState, ReferralPublicInvite, ReferralRuleState, ReferralRuleView, ReferralBalances, ReferralBeneficiaryBalance, ReferralPayoutSettings, ReferralPayoutView, ReferralCostSettings, ReferralReconciliationRow } from '../src/referral-domain.ts';
 
 export class PortalError extends Error {
   readonly status: number;
@@ -203,6 +203,11 @@ export class PortalStore {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS referral_payouts_external_ref ON referral_payouts(external_reference) WHERE external_reference IS NOT NULL;
       CREATE INDEX IF NOT EXISTS referral_payouts_beneficiary ON referral_payouts(beneficiary_id, reserved_at);`));
+      // Migração aditiva (F5): responsável, destino e lote do repasse manual.
+      const referralPayoutColumns = new Set((await store.sql.prepare('PRAGMA table_info(referral_payouts)').all()).map(column => column.name));
+      if (!referralPayoutColumns.has('responsible')) (await store.sql.exec("ALTER TABLE referral_payouts ADD COLUMN responsible TEXT NOT NULL DEFAULT ''"));
+      if (!referralPayoutColumns.has('destination')) (await store.sql.exec("ALTER TABLE referral_payouts ADD COLUMN destination TEXT NOT NULL DEFAULT ''"));
+      if (!referralPayoutColumns.has('batch_id')) (await store.sql.exec("ALTER TABLE referral_payouts ADD COLUMN batch_id TEXT NOT NULL DEFAULT ''"));
       const columns = new Set((await store.sql.prepare('PRAGMA table_info(checkouts)').all()).map(column => column.name));
       if (!columns.has('fixed_fee_cents')) (await store.sql.exec('ALTER TABLE checkouts ADD COLUMN fixed_fee_cents INTEGER NOT NULL DEFAULT 0 CHECK(fixed_fee_cents >= 0)'));
       if (!columns.has('min_amount_cents')) (await store.sql.exec('ALTER TABLE checkouts ADD COLUMN min_amount_cents INTEGER NOT NULL DEFAULT 1 CHECK(min_amount_cents > 0)'));
@@ -1170,7 +1175,7 @@ export class PortalStore {
   async referralAdminView(query: URLSearchParams): Promise<ReferralAdminView> {
     const search = (query.get('q') ?? '').trim();
     const like = search ? `%${search.toLowerCase()}%` : '';
-    const [pilot, applications, grid, invites, ruleState, payouts, settings, costCap, beneficiaryBalances] = await Promise.all([
+    const [pilot, applications, grid, invites, ruleState, payouts, settings, costCap, reconciliation, beneficiaryBalances] = await Promise.all([
       this.referralPilotState(),
       this.referralApplications(),
       search ? this.referralGridRows('WHERE LOWER(ra.name) LIKE ? OR LOWER(ri.name) LIKE ?', [like, like]) : this.referralGridRows('', []),
@@ -1179,9 +1184,10 @@ export class PortalStore {
       this.referralPayoutViews('', []),
       this.referralPayoutSettings(),
       this.referralCostSettings(),
+      this.referralReconciliation(),
       this.referralBeneficiaryBalances(),
     ]);
-    return { pilot, applications, grid, invites, ruleState, payouts, settings, costCap, beneficiaryBalances };
+    return { pilot, applications, grid, invites, ruleState, payouts, settings, costCap, reconciliation, beneficiaryBalances };
   }
   async myReferrals(auth: Authenticated): Promise<ReferralMyView> {
     const pilot = await this.referralPilotState();
@@ -1324,7 +1330,9 @@ export class PortalStore {
     const parsed = retention == null ? NaN : Number(retention);
     const minimum = await this.referralSettingValue('minimum_cents');
     const minimumParsed = minimum == null ? NaN : Number(minimum);
-    return { retentionDays: Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0, paused: (await this.referralSettingValue('paused')) === '1', minimumCents: Number.isSafeInteger(minimumParsed) && minimumParsed >= 0 ? minimumParsed : 0 };
+    const period = await this.referralSettingValue('period_days');
+    const periodParsed = period == null ? NaN : Number(period);
+    return { retentionDays: Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0, paused: (await this.referralSettingValue('paused')) === '1', minimumCents: Number.isSafeInteger(minimumParsed) && minimumParsed >= 0 ? minimumParsed : 0, periodDays: Number.isSafeInteger(periodParsed) && periodParsed >= 0 ? periodParsed : 0 };
   }
   async setReferralPayoutSettings(input: unknown, actor: AuditActor = systemActor): Promise<ReferralPayoutSettings> {
     const data = this.adminFields(input);
@@ -1345,7 +1353,13 @@ export class PortalStore {
       if (!Number.isSafeInteger(value) || value < 0 || value > 10_000_000) invalid('O valor mínimo de repasse deve ser um número de centavos entre 0 e R$ 100.000,00.');
       minimumCents = value;
     }
-    if (retentionDays == null && paused == null && minimumCents == null) invalid('Informe o prazo de retenção, a pausa ou o valor mínimo do repasse.');
+    let periodDays: number | null = null;
+    if (data.periodDays !== undefined) {
+      const value = Number(data.periodDays);
+      if (!Number.isSafeInteger(value) || value < 0 || value > 3650) invalid('A periodicidade de repasse deve ser um número de dias entre 0 e 3650.');
+      periodDays = value;
+    }
+    if (retentionDays == null && paused == null && minimumCents == null && periodDays == null) invalid('Informe o prazo de retenção, a pausa, o valor mínimo ou a periodicidade do repasse.');
     const before = await this.referralPayoutSettings();
     return this.withTransaction(async store => {
       const now = new Date().toISOString();
@@ -1353,7 +1367,8 @@ export class PortalStore {
       if (retentionDays != null) await save('retention_days', String(retentionDays));
       if (paused != null) await save('paused', paused ? '1' : '0');
       if (minimumCents != null) await save('minimum_cents', String(minimumCents));
-      await store.audit(actor, 'referral.payout_settings_updated', 'payout-settings', 'Repasse de indicação', { retentionDays: before.retentionDays, paused: before.paused, minimumCents: before.minimumCents }, { retentionDays: retentionDays ?? before.retentionDays, paused: paused ?? before.paused, minimumCents: minimumCents ?? before.minimumCents });
+      if (periodDays != null) await save('period_days', String(periodDays));
+      await store.audit(actor, 'referral.payout_settings_updated', 'payout-settings', 'Repasse de indicação', { retentionDays: before.retentionDays, paused: before.paused, minimumCents: before.minimumCents, periodDays: before.periodDays }, { retentionDays: retentionDays ?? before.retentionDays, paused: paused ?? before.paused, minimumCents: minimumCents ?? before.minimumCents, periodDays: periodDays ?? before.periodDays });
       return store.referralPayoutSettings();
     });
   }
@@ -1424,9 +1439,9 @@ export class PortalStore {
     return { retainedCents: retained, availableCents: Math.max(0, netCredited - retained - reserved - paid), reservedCents: reserved, paidCents: paid, compensateCents: compensate, netCreditedCents: netCredited };
   }
   private async referralPayoutViews(where: string, params: SqlValue[]): Promise<ReferralPayoutView[]> {
-    const rows = await this.sql.prepare(`SELECT p.id, p.beneficiary_id, a.name AS beneficiary_name, p.amount_cents, p.state, p.external_reference, p.receipt_note, p.reserved_at, p.confirmed_at, p.cancelled_at, p.note
+    const rows = await this.sql.prepare(`SELECT p.id, p.beneficiary_id, a.name AS beneficiary_name, p.amount_cents, p.state, p.external_reference, p.receipt_note, p.reserved_at, p.confirmed_at, p.cancelled_at, p.responsible, p.destination, p.batch_id, p.note
       FROM referral_payouts p JOIN attendants a ON a.id = p.beneficiary_id ${where} ORDER BY p.reserved_at DESC, p.id DESC`).all(...params);
-    return rows.map(row => ({ id: String(row.id), beneficiaryId: String(row.beneficiary_id), beneficiaryName: String(row.beneficiary_name), amountCents: Number(row.amount_cents), state: row.state as ReferralPayoutView['state'], externalReference: row.external_reference == null ? null : String(row.external_reference), receiptNote: String(row.receipt_note ?? ''), reservedAt: String(row.reserved_at), confirmedAt: row.confirmed_at == null ? null : String(row.confirmed_at), cancelledAt: row.cancelled_at == null ? null : String(row.cancelled_at), note: String(row.note ?? '') }));
+    return rows.map(row => ({ id: String(row.id), beneficiaryId: String(row.beneficiary_id), beneficiaryName: String(row.beneficiary_name), amountCents: Number(row.amount_cents), state: row.state as ReferralPayoutView['state'], externalReference: row.external_reference == null ? null : String(row.external_reference), receiptNote: String(row.receipt_note ?? ''), reservedAt: String(row.reserved_at), confirmedAt: row.confirmed_at == null ? null : String(row.confirmed_at), cancelledAt: row.cancelled_at == null ? null : String(row.cancelled_at), responsible: String(row.responsible ?? ''), destination: String(row.destination ?? ''), batchId: String(row.batch_id ?? ''), note: String(row.note ?? '') }));
   }
   private async referralPayoutView(id: string): Promise<ReferralPayoutView> {
     const [view] = await this.referralPayoutViews('WHERE p.id = ?', [id]);
@@ -1444,6 +1459,11 @@ export class PortalStore {
   }
   /** Repasses de indicação para exportação CSV (gate §7 da F4). */
   async referralPayoutsForExport(): Promise<ReferralPayoutView[]> { return this.referralPayoutViews('', []); }
+  /** Conciliação por lote (F5): repasses confirmados agrupados pelo lote manual; sem lote = 'Sem lote'. */
+  async referralReconciliation(): Promise<ReferralReconciliationRow[]> {
+    const rows = await this.sql.prepare("SELECT COALESCE(NULLIF(batch_id, ''), 'Sem lote') AS batch, COUNT(*) AS payout_count, COALESCE(SUM(amount_cents), 0) AS paid_cents, MIN(confirmed_at) AS first_confirmed_at, MAX(confirmed_at) AS last_confirmed_at FROM referral_payouts WHERE state = 'confirmed' GROUP BY COALESCE(NULLIF(batch_id, ''), 'Sem lote') ORDER BY MAX(confirmed_at) DESC").all();
+    return rows.map(row => ({ batch: String(row.batch), payoutCount: Number(row.payout_count), paidCents: Number(row.paid_cents), firstConfirmedAt: row.first_confirmed_at == null ? null : String(row.first_confirmed_at), lastConfirmedAt: row.last_confirmed_at == null ? null : String(row.last_confirmed_at) }));
+  }
   /** Reserva de repasse na mesma transação que confere o disponível; idempotente por requestKey (escopo §6). */
   async reserveReferralPayout(input: unknown, requestKey: string, actor: AuditActor = systemActor): Promise<{ payout: ReferralPayoutView; duplicate: boolean }> {
     const data = this.adminFields(input);
@@ -1477,6 +1497,9 @@ export class PortalStore {
     const externalReference = typeof data.externalReference === 'string' ? data.externalReference.trim() : '';
     if (!externalReference || externalReference.length > 120) invalid('Informe a referência externa única do repasse.');
     const receiptNote = typeof data.receiptNote === 'string' ? data.receiptNote.trim().slice(0, 500) : '';
+    const responsible = typeof data.responsible === 'string' ? data.responsible.trim().slice(0, 120) : '';
+    const destination = typeof data.destination === 'string' ? data.destination.trim().slice(0, 120) : '';
+    const batchId = typeof data.batchId === 'string' ? data.batchId.trim().slice(0, 40) : '';
     const note = typeof data.note === 'string' ? data.note.trim().slice(0, 500) : '';
     return this.withTransaction(async store => {
       const row = await store.sql.prepare('SELECT p.state, p.external_reference, p.beneficiary_id, p.amount_cents, a.name FROM referral_payouts p JOIN attendants a ON a.id = p.beneficiary_id WHERE p.id = ?').get(id);
@@ -1489,8 +1512,8 @@ export class PortalStore {
       if (state === 'cancelled') throw new PortalError(409, 'A reserva foi cancelada. Crie uma nova reserva para repassar o saldo.');
       if (await store.sql.prepare('SELECT id FROM referral_payouts WHERE external_reference = ? AND id <> ?').get(externalReference, id)) throw new PortalError(409, 'A referência externa já foi usada em outro repasse.');
       const now = new Date().toISOString();
-      await store.sql.prepare("UPDATE referral_payouts SET state = 'confirmed', external_reference = ?, receipt_note = ?, confirmed_at = ?, note = ?, updated_by = ? WHERE id = ?").run(externalReference, receiptNote, now, note || receiptNote || 'Repasse confirmado pela administração.', actor.name, id);
-      await store.audit(actor, 'referral.payout_confirmed', id, name, { state }, { state: 'confirmed', amountCents: Number(row.amount_cents), externalReference, receiptNote });
+      await store.sql.prepare("UPDATE referral_payouts SET state = 'confirmed', external_reference = ?, receipt_note = ?, confirmed_at = ?, note = ?, responsible = ?, destination = ?, batch_id = ?, updated_by = ? WHERE id = ?").run(externalReference, receiptNote, now, note || receiptNote || 'Repasse confirmado pela administração.', responsible, destination, batchId, actor.name, id);
+      await store.audit(actor, 'referral.payout_confirmed', id, name, { state }, { state: 'confirmed', amountCents: Number(row.amount_cents), externalReference, receiptNote, responsible, destination, batchId });
       return { payout: await store.referralPayoutView(id), duplicate: false };
     });
   }

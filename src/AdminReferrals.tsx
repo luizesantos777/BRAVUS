@@ -22,10 +22,11 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
   const [rateInput, setRateInput] = useState(''), [validFromInput, setValidFromInput] = useState('');
   const [kinds, setKinds] = useState<Record<string, string>>({});
   const [retentionInput, setRetentionInput] = useState(''), [pausedInput, setPausedInput] = useState(false);
-  const [minimumInput, setMinimumInput] = useState('');
+  const [minimumInput, setMinimumInput] = useState(''), [payoutPeriodInput, setPayoutPeriodInput] = useState('');
   const [capInput, setCapInput] = useState(''), [periodInput, setPeriodInput] = useState(''), [fundedInput, setFundedInput] = useState('');
   const [reserveAmounts, setReserveAmounts] = useState<Record<string, string>>({});
   const [confirmTarget, setConfirmTarget] = useState<ReferralPayoutView | null>(null), [confirmRef, setConfirmRef] = useState(''), [confirmReceipt, setConfirmReceipt] = useState('');
+  const [confirmResponsible, setConfirmResponsible] = useState(''), [confirmDestination, setConfirmDestination] = useState(''), [confirmBatch, setConfirmBatch] = useState('');
 
   async function load(query = '') {
     try {
@@ -37,6 +38,7 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
       setRetentionInput(String(view.settings.retentionDays)); setPausedInput(view.settings.paused);
     setMinimumInput(view.settings.minimumCents > 0 ? (view.settings.minimumCents / 100).toFixed(2).replace('.', ',') : '');
     setCapInput(view.costCap.capCents > 0 ? (view.costCap.capCents / 100).toFixed(2).replace('.', ',') : ''); setPeriodInput(String(view.costCap.periodDays)); setFundedInput(view.costCap.fundedBy);
+    setPayoutPeriodInput(String(view.settings.periodDays));
     } catch (cause) { setLoadError(cause instanceof ApiError ? cause.message : 'Não foi possível carregar as indicações.'); }
   }
   useEffect(() => { void load(); }, []);
@@ -61,7 +63,7 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
     await run(async () => { await client.rejectReferral(id, reason); setRejectId(''); setReason(''); await load(); }, 'Solicitação recusada.');
   }
   async function savePayoutSettings() {
-    await run(async () => { const minimum = minimumInput.trim(); await client.setReferralPayoutSettings({ retentionDays: retentionInput.trim() === '' ? 0 : Number(retentionInput), paused: pausedInput, minimumCents: minimum ? amountToCents(minimum) : 0 }); await load(); }, 'Configuração de repasse atualizada.');
+    await run(async () => { const minimum = minimumInput.trim(); await client.setReferralPayoutSettings({ retentionDays: retentionInput.trim() === '' ? 0 : Number(retentionInput), paused: pausedInput, minimumCents: minimum ? amountToCents(minimum) : 0, periodDays: payoutPeriodInput.trim() === '' ? 0 : Number(payoutPeriodInput) }); await load(); }, 'Configuração de repasse atualizada.');
   }
   async function saveCostCap() {
     const cap = capInput.trim();
@@ -79,7 +81,7 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
   }
   async function confirmPayout() {
     if (!confirmTarget) return;
-    await run(async () => { await client.confirmReferralPayout(confirmTarget.id, confirmRef.trim(), confirmReceipt.trim()); setConfirmTarget(null); setConfirmRef(''); setConfirmReceipt(''); await load(); }, 'Repasse confirmado. Saldo registrado como pago.');
+    await run(async () => { await client.confirmReferralPayout(confirmTarget.id, confirmRef.trim(), confirmReceipt.trim(), { responsible: confirmResponsible.trim(), destination: confirmDestination.trim(), batchId: confirmBatch.trim() }); setConfirmTarget(null); setConfirmRef(''); setConfirmReceipt(''); setConfirmResponsible(''); setConfirmDestination(''); setConfirmBatch(''); await load(); }, 'Repasse confirmado. Saldo registrado como pago.');
   }
   async function cancelPayout(id: string) {
     await run(async () => { await client.cancelReferralPayout(id); await load(); }, 'Reserva cancelada. Saldo liberado.');
@@ -129,6 +131,7 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
       <div className="admin-form">
         <label>Prazo de retenção (dias)<input aria-label="Prazo de retenção em dias" inputMode="numeric" value={retentionInput} onChange={event => setRetentionInput(event.target.value.replace(/[^0-9]/g, ''))} placeholder="0" /></label>
         <label>Valor mínimo de repasse (R$)<input aria-label="Valor mínimo de repasse" inputMode="decimal" value={minimumInput} onChange={event => setMinimumInput(event.target.value.replace(/[^0-9.,]/g, ''))} placeholder="0 = sem mínimo" /></label>
+        <label>Periodicidade de repasse (dias)<input aria-label="Periodicidade de repasse em dias" inputMode="numeric" value={payoutPeriodInput} onChange={event => setPayoutPeriodInput(event.target.value.replace(/[^0-9]/g, ''))} placeholder="0 = manual" /></label>
         <label><input type="checkbox" checked={pausedInput} disabled={busy} onChange={event => setPausedInput(event.target.checked)} /> Pausar entradas e novos créditos</label>
         <button className="button secondary" disabled={busy} onClick={() => void savePayoutSettings()}>Salvar configuração</button>
       </div>
@@ -146,17 +149,24 @@ export default function AdminReferrals({ client, attendants, run, busy, error }:
       </> : <p className="section-description">Nenhum indicador com créditos de indicação ainda.</p>}
       <h3>Repasses de indicação</h3>
       {data?.payouts.length ? <div className="admin-row-actions"><button className="button secondary" disabled={busy} onClick={() => { void client.downloadReferralPayouts().catch(() => undefined); }}>Exportar CSV</button></div> : null}
-      {data?.payouts.length ? <div className="table-scroll"><table><thead><tr><th>Indicador</th><th>Valor</th><th>Estado</th><th>Referência externa</th><th>Comprovante</th><th>Reservado em</th><th>Confirmado em</th><th>Ações</th></tr></thead><tbody>
+      {data?.payouts.length ? <div className="table-scroll"><table><thead><tr><th>Indicador</th><th>Valor</th><th>Estado</th><th>Referência externa</th><th>Comprovante</th><th>Responsável</th><th>Destino</th><th>Lote</th><th>Reservado em</th><th>Confirmado em</th><th>Ações</th></tr></thead><tbody>
         {data.payouts.map(payout => <tr key={payout.id}><td><strong>{payout.beneficiaryName}</strong></td><td className="money-cell">{money(payout.amountCents)}</td>
           <td><span className={`sale-status ${payout.state === 'confirmed' ? 'approved' : payout.state === 'cancelled' ? 'rejected' : 'pending'}`}>{referralPayoutStateLabel(payout.state)}</span></td>
-          <td>{payout.externalReference ?? '—'}</td><td>{payout.receiptNote || '—'}</td><td>{dateLabel(payout.reservedAt)}</td><td>{payout.confirmedAt ? dateLabel(payout.confirmedAt) : '—'}</td>
-          <td>{payout.state === 'reserved' || payout.state === 'review' ? <div className="admin-row-actions"><button className="button primary" disabled={busy} onClick={() => { setConfirmTarget(payout); setConfirmRef(''); setConfirmReceipt(''); }}>Confirmar</button><button className="button secondary" disabled={busy} onClick={() => void cancelPayout(payout.id)}>Cancelar</button></div> : '—'}</td></tr>)}
+          <td>{payout.externalReference ?? '—'}</td><td>{payout.receiptNote || '—'}</td><td>{payout.responsible || '—'}</td><td>{payout.destination || '—'}</td><td>{payout.batchId || '—'}</td><td>{dateLabel(payout.reservedAt)}</td><td>{payout.confirmedAt ? dateLabel(payout.confirmedAt) : '—'}</td>
+          <td>{payout.state === 'reserved' || payout.state === 'review' ? <div className="admin-row-actions"><button className="button primary" disabled={busy} onClick={() => { setConfirmTarget(payout); setConfirmRef(''); setConfirmReceipt(''); setConfirmResponsible(''); setConfirmDestination(''); setConfirmBatch(''); }}>Confirmar</button><button className="button secondary" disabled={busy} onClick={() => void cancelPayout(payout.id)}>Cancelar</button></div> : '—'}</td></tr>)}
       </tbody></table></div> : <p className="section-description">Nenhum repasse registrado. Reserve o saldo de um indicador para começar.</p>}
+      <h3>Conciliação por lote</h3>
+      {data?.reconciliation.length ? <div className="table-scroll"><table><thead><tr><th>Lote</th><th>Repasses</th><th>Pago</th><th>Primeira confirmação</th><th>Última confirmação</th></tr></thead><tbody>
+        {data.reconciliation.map(row => <tr key={row.batch}><td><strong>{row.batch}</strong></td><td>{row.payoutCount}</td><td className="money-cell">{money(row.paidCents)}</td><td>{row.firstConfirmedAt ? dateLabel(row.firstConfirmedAt) : '—'}</td><td>{row.lastConfirmedAt ? dateLabel(row.lastConfirmedAt) : '—'}</td></tr>)}
+      </tbody></table></div> : <p className="section-description">Nenhum repasse confirmado ainda. A conciliação agrupa os repasses pagos pelo lote informado na confirmação.</p>}
       {confirmTarget && <section className="checkout-card" role="status" aria-labelledby="confirm-payout-title">
         <div className="checkout-heading"><Wallet size={17} /><div><h3 id="confirm-payout-title">Confirmar repasse — {confirmTarget.beneficiaryName}</h3><p>Valor {money(confirmTarget.amountCents)}. Informe a referência externa única e o comprovante do pagamento.</p></div></div>
         <div className="admin-form">
           <label>Referência externa<input aria-label="Referência externa do repasse" value={confirmRef} onChange={event => setConfirmRef(event.target.value)} placeholder="Ex.: EXT-0001" required /></label>
           <label>Comprovante<input aria-label="Comprovante do repasse" value={confirmReceipt} onChange={event => setConfirmReceipt(event.target.value)} placeholder="Ex.: PIX fictício R$ 20,00" /></label>
+          <label>Responsável<input aria-label="Responsável pelo repasse" value={confirmResponsible} onChange={event => setConfirmResponsible(event.target.value)} placeholder="Ex.: Financeiro BRAVUS" /></label>
+          <label>Destino<input aria-label="Destino do repasse" value={confirmDestination} onChange={event => setConfirmDestination(event.target.value)} placeholder="Ex.: PIX conta BRAVUS" /></label>
+          <label>Lote<input aria-label="Lote do repasse" value={confirmBatch} onChange={event => setConfirmBatch(event.target.value)} placeholder="Ex.: 2026-12" /></label>
           <div className="dialog-actions"><button className="button secondary" disabled={busy} onClick={() => setConfirmTarget(null)}>Fechar</button><button className="button primary" disabled={busy || !confirmRef.trim()} onClick={() => void confirmPayout()}>{busy ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}Confirmar repasse</button></div>
         </div>
       </section>}

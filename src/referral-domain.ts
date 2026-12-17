@@ -78,6 +78,7 @@ export interface ReferralAdminView {
   payouts: ReferralPayoutView[];
   settings: ReferralPayoutSettings;
   costCap: ReferralCostSettings;
+  reconciliation: ReferralReconciliationRow[];
   beneficiaryBalances: ReferralBeneficiaryBalance[];
 }
 
@@ -130,11 +131,17 @@ export interface ReferralPayoutView {
   reservedAt: string;
   confirmedAt: string | null;
   cancelledAt: string | null;
+  responsible: string;
+  destination: string;
+  batchId: string;
   note: string;
 }
 
 /** Configuração de repasse do piloto: prazo de retenção (dias), pausa e valor mínimo de repasse (0 desativa). */
-export interface ReferralPayoutSettings { retentionDays: number; paused: boolean; minimumCents: number }
+export interface ReferralPayoutSettings { retentionDays: number; paused: boolean; minimumCents: number; periodDays: number }
+
+/** Linha de conciliação por lote (F5): repasses confirmados agrupados pelo lote manual da confirmação. */
+export interface ReferralReconciliationRow { batch: string; payoutCount: number; paidCents: number; firstConfirmedAt: string | null; lastConfirmedAt: string | null }
 
 /** Teto de custo do incentivo e financiador visível (F5): capCents 0 = sem teto. */
 export interface ReferralCostSettings { capCents: number; periodDays: number; fundedBy: string }

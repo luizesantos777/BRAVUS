@@ -102,9 +102,9 @@ export class AdminClient {
   publishReferralRule(input: { rate: string; validFrom?: string }) { return this.request<ReferralRuleState>('/referrals/rules', 'POST', input); }
   refundSale(id: string, amount: string, note: string) { return this.request<{ refunded: true; duplicate: boolean }>(`/sales/${id}/refund`, 'POST', { amount, note }); }
   reserveReferralPayout(beneficiaryId: string, amount: string, requestKey: string) { return this.request<{ payout: ReferralPayoutView; duplicate: boolean }>('/referrals/payouts', 'POST', { beneficiaryId, amount, requestKey }, 20_000, { 'Idempotency-Key': requestKey }); }
-  confirmReferralPayout(id: string, externalReference: string, receiptNote: string) { return this.request<{ payout: ReferralPayoutView; duplicate: boolean }>(`/referrals/payouts/${id}/confirm`, 'POST', { externalReference, receiptNote }); }
+  confirmReferralPayout(id: string, externalReference: string, receiptNote: string, extra?: { responsible?: string; destination?: string; batchId?: string }) { return this.request<{ payout: ReferralPayoutView; duplicate: boolean }>(`/referrals/payouts/${id}/confirm`, 'POST', { externalReference, receiptNote, ...(extra ?? {}) }); }
   cancelReferralPayout(id: string) { return this.request<{ payout: ReferralPayoutView; duplicate: boolean }>(`/referrals/payouts/${id}/cancel`, 'POST'); }
-  setReferralPayoutSettings(input: { retentionDays?: number; paused?: boolean; minimumCents?: number }) { return this.request<ReferralPayoutSettings>('/referrals/settings', 'POST', input); }
+  setReferralPayoutSettings(input: { retentionDays?: number; paused?: boolean; minimumCents?: number; periodDays?: number }) { return this.request<ReferralPayoutSettings>('/referrals/settings', 'POST', input); }
   setReferralCostCap(input: { capCents?: number; periodDays?: number; fundedBy?: string }) { return this.request<ReferralCostSettings>('/referrals/cost-cap', 'POST', input); }
   downloadReferralPayouts() { return this.download('/referrals/payouts.csv', 'bravus-repasses-indicacao.csv'); }
 }

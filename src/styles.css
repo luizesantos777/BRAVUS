@@ -18,3 +18,20 @@
 @media(max-width:400px){.sale-row.partner-sale-row{grid-template-columns:14px minmax(0,1fr) minmax(0,1fr) 22px}}
 
 .partner-ads-notice{background:#162a1d;border:1px solid #38583a;border-left:3px solid #e4bc35;border-radius:10px;padding:13px 15px;margin:14px 0;color:#dce7cf;font-size:12px;line-height:1.8}.partner-ads-notice strong{display:block;color:#f0d570}.partner-ads-notice p{margin:5px 0 0;color:#bac9ac}.attendant-balance .partner-ads-notice{font-size:11px}
+
+/* Sistema de Indicação BRAVUS (F4 — saldos, repasse e telas administrativas) */
+.referral-heading{font-size:12px;font-weight:700;color:#cdd6c0;margin:24px 0 10px;letter-spacing:.3px}
+.referral-balance{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 0}
+.referral-balance>span{font-size:11px;color:#9eab8b}
+.referral-balance>strong{font-size:20px;font-variant-numeric:tabular-nums;letter-spacing:-.4px}
+.referral-rate{font-size:10px;color:#9aa886}
+.referral-balances{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:6px 0 4px}
+.referral-balance-card{border:1px solid #363d2d;border-radius:12px;background:#22261c;padding:14px;display:flex;flex-direction:column;gap:8px}
+.referral-balance-card>span{font-size:10px;color:#9eab8b;letter-spacing:.3px}
+.referral-balance-card>strong{font-size:18px;font-variant-numeric:tabular-nums;letter-spacing:-.4px;color:#f0f2ed}
+.referral-balance>strong.negative,.referral-balance-card>strong.negative,.money-cell.negative{color:#fb718b}
+.admin-current-rate{font-size:12px;color:#cdd6c0;margin:6px 0 12px}
+.admin-current-rate>strong{color:#e7c857}
+.dialog-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:14px}
+.admin-row-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.admin-alert{color:#f3a4ad;font-size:12px;margin:8px 0}

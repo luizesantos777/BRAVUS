@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 const App = React.lazy(() => import('./App.tsx'));
 const Admin = React.lazy(() => import('./Admin.tsx'));
 const Tracking = React.lazy(() => import('./Tracking.tsx'));
+const Indicacao = React.lazy(() => import('./Indicacao.tsx'));
 import { publicAssetUrl } from './pwa.ts';
 import { applyPageMetadata } from './page-metadata.ts';
 import { playMoneyDropSound, unlockMoneyDropSound } from './notifications.ts';
@@ -12,7 +13,12 @@ import './profile.css';
 import './admin.css';
 import './wolf.css';
 
+function referralTokenFromHash(): string | null {
+  const match = /^#\/indicacao\/([A-Za-z0-9_-]{8,160})\/?$/.exec(window.location.hash);
+  return match ? match[1] : null;
+}
 function currentPage() {
+  if (referralTokenFromHash()) return 'indicacao';
   if (window.location.hash === '#/rastreio' || /^\/rastreio\/?$/.test(window.location.pathname)) return 'tracking';
   if (window.location.hash === '#/admin' || (/\/admin\/?$/.test(window.location.pathname) && !window.location.hash)) return 'admin';
   return 'portal';
@@ -20,6 +26,7 @@ function currentPage() {
 
 function Router() {
   const [page, setPage] = React.useState(currentPage);
+  const [referralToken, setReferralToken] = React.useState(() => referralTokenFromHash());
   const admin = page === 'admin';
   const tracking = page === 'tracking';
   React.useEffect(() => {
@@ -52,7 +59,7 @@ function Router() {
     window.addEventListener('pageshow', refreshWorker); window.addEventListener('online', refreshWorker); document.addEventListener('visibilitychange', refreshWorker);
     return () => { window.clearInterval(interval); window.removeEventListener('pageshow', refreshWorker); window.removeEventListener('online', refreshWorker); document.removeEventListener('visibilitychange', refreshWorker); };
   }, [tracking]);
-  React.useEffect(() => { const change = () => setPage(currentPage()); window.addEventListener('hashchange', change); window.addEventListener('popstate', change); return () => { window.removeEventListener('hashchange', change); window.removeEventListener('popstate', change); }; }, []);
+  React.useEffect(() => { const change = () => { setPage(currentPage()); setReferralToken(referralTokenFromHash()); }; window.addEventListener('hashchange', change); window.addEventListener('popstate', change); return () => { window.removeEventListener('hashchange', change); window.removeEventListener('popstate', change); }; }, []);
   React.useEffect(() => {
     const theme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
     if (theme) theme.content = tracking ? '#f1f4f8' : '#090c12';
@@ -67,7 +74,7 @@ function Router() {
     // The authenticated portal owns its title; the router must not overwrite it.
     if (admin || tracking) applyPageMetadata(tracking ? 'tracking' : 'admin');
   }, [admin, tracking]);
-  return tracking ? <Tracking /> : admin ? <Admin /> : <App />;
+  return page === 'indicacao' && referralToken ? <Indicacao token={referralToken} /> : tracking ? <Tracking /> : admin ? <Admin /> : <App />;
 }
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode><React.Suspense fallback={<main className="portal-shell" role="status">Carregando Lucro Certo Pay…</main>}><Router /></React.Suspense></React.StrictMode>,

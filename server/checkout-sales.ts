@@ -1,4 +1,4 @@
-import { CHECKOUT_ORIGIN, CHECKOUT_TRANSITION_ORIGINS } from '../src/checkout-link.ts';
+import { CHECKOUT_ORIGIN, CHECKOUT_TRANSITION_ORIGINS, checkoutOrigins } from '../src/checkout-link.ts';
 import { businessToday, MAX_CONFIRMED_CHECKOUT_CENTS, validDate } from '../src/domain.ts';
 import type { ReceiptInput } from '../src/domain.ts';
 
@@ -18,6 +18,8 @@ export type VerifiedCheckoutSale = {
   gatewayCostCents?: number;
   date: string;
   time: string;
+  confirmedAt?: string;
+  checkoutOrigin?: string;
   receipt: ReceiptInput;
 };
 export type CheckoutSaleVerifier = (claim: CheckoutSaleProof) => Promise<unknown>;
@@ -31,15 +33,23 @@ export function parseCheckoutSaleProof(value: unknown): CheckoutSaleProof | null
 
 export function parseVerifiedCheckoutSale(value: unknown, expectedOrderId: string): VerifiedCheckoutSale | null {
   if (!value || typeof value !== 'object') return null;
-  const { orderId, accountId, amountCents, provider, date, time, receipt, gatewayCostCents } = value as Record<string, unknown>;
+  const { orderId, accountId, amountCents, provider, date, time, receipt, gatewayCostCents, confirmedAt, checkoutOrigin } = value as Record<string, unknown>;
   if (orderId !== expectedOrderId || accountId !== undefined && (typeof accountId !== 'string' || !uuidV4.test(accountId))) return null;
   if (typeof amountCents !== 'number' || !Number.isSafeInteger(amountCents) || amountCents <= 0 || amountCents > MAX_CONFIRMED_CHECKOUT_CENTS) return null;
   if (typeof provider !== 'string' || !/^[a-z0-9_]{1,40}$/.test(provider) || typeof date !== 'string' || !validDate(date) || date > businessToday()) return null;
   if (gatewayCostCents !== undefined && (!Number.isSafeInteger(gatewayCostCents) || Number(gatewayCostCents) < 0)) return null;
+  if (confirmedAt !== undefined && (typeof confirmedAt !== 'string' || Number.isNaN(Date.parse(confirmedAt)))) return null;
   if (typeof time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time) || !receipt || typeof receipt !== 'object') return null;
   const { name, mime, base64 } = receipt as Record<string, unknown>;
   if (typeof name !== 'string' || mime !== 'application/pdf' || typeof base64 !== 'string') return null;
-  return { orderId, accountId, amountCents, provider, ...(gatewayCostCents === undefined ? {} : { gatewayCostCents: Number(gatewayCostCents) }), date, time, receipt: { name, mime, base64 } };
+  const canonicalOrigin = Object.values(checkoutOrigins).find(origin => checkoutOrigin === origin || checkoutOrigin === origin.replace('https://', 'https://www.'));
+  return {
+    orderId, accountId, amountCents, provider, date, time,
+    ...(gatewayCostCents === undefined ? {} : { gatewayCostCents: Number(gatewayCostCents) }),
+    ...(confirmedAt === undefined ? {} : { confirmedAt }),
+    ...(canonicalOrigin === undefined ? {} : { checkoutOrigin: canonicalOrigin }),
+    receipt: { name, mime, base64 },
+  };
 }
 
 /**

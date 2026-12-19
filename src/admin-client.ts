@@ -8,6 +8,7 @@ import type { AuditPage, BackupRecord, BackupStatus, FinancialReport } from './a
 import { receiptViewFromBlob, receiptViewFromInput } from './receipts.ts';
 import type { ReceiptView } from './receipts.ts';
 import type { GatewayWithdrawal, GatewayWithdrawalProvider, GatewayWithdrawalsView } from './gateway-withdrawal-domain.ts';
+import type { ReferralAdminView, ReferralApproval, ReferralPilotInput, ReferralPilotState, ReferralPayoutSettings, ReferralPayoutView, ReferralRuleState, ReferralCostSettings } from './referral-domain.ts';
 
 export const adminUnavailable = !import.meta.env.VITE_API_URL && window.location.hostname.endsWith('.github.io');
 
@@ -94,6 +95,18 @@ export class AdminClient {
   setCheckout(id: string, name: string, fee: string, fixedFee: string, minimum: string, higherTier: CheckoutTierInput | null) { return this.request(`/checkouts/${id}`, 'PATCH', { name, fee, fixedFee, minimum, higherTier }); }
   markPayout(id: string, status: 'paid' | 'cancelled', note: string) { return this.request(`/payouts/${id}`, 'PATCH', { status, note }); }
   recordManualPayout(attendantId: string, amount: string, note: string, requestKey: string) { return this.request('/payouts', 'POST', { attendantId, amount, note }, 20_000, { 'Idempotency-Key': requestKey }); }
+  referrals(query = '') { return this.request<ReferralAdminView>('/referrals' + (query ? '?' + query : '')); }
+  setReferralPilot(input: ReferralPilotInput) { return this.request<ReferralPilotState>('/referrals/pilot', 'POST', input); }
+  approveReferral(id: string, input: { accountKind?: AccountKind } = {}) { return this.request<ReferralApproval>(`/referrals/applications/${id}/approve`, 'POST', input); }
+  rejectReferral(id: string, reason: string) { return this.request<{ rejected: true }>(`/referrals/applications/${id}/reject`, 'POST', { reason }); }
+  publishReferralRule(input: import('./referral-domain.ts').ReferralRuleInput) { return this.request<ReferralRuleState>('/referrals/rules', 'POST', input); }
+  refundSale(id: string, amount: string, note: string) { return this.request<{ refunded: true; duplicate: boolean }>(`/sales/${id}/refund`, 'POST', { amount, note }); }
+  reserveReferralPayout(beneficiaryId: string, amount: string, requestKey: string) { return this.request<{ payout: ReferralPayoutView; duplicate: boolean }>('/referrals/payouts', 'POST', { beneficiaryId, amount, requestKey }, 20_000, { 'Idempotency-Key': requestKey }); }
+  confirmReferralPayout(id: string, externalReference: string, receiptNote: string, extra?: { responsible?: string; destination?: string; batchId?: string }) { return this.request<{ payout: ReferralPayoutView; duplicate: boolean }>(`/referrals/payouts/${id}/confirm`, 'POST', { externalReference, receiptNote, ...(extra ?? {}) }); }
+  cancelReferralPayout(id: string) { return this.request<{ payout: ReferralPayoutView; duplicate: boolean }>(`/referrals/payouts/${id}/cancel`, 'POST'); }
+  setReferralPayoutSettings(input: { retentionDays?: number; paused?: boolean; minimumCents?: number; periodDays?: number }) { return this.request<ReferralPayoutSettings>('/referrals/settings', 'POST', input); }
+  setReferralCostCap(input: { capCents?: number; periodDays?: number; fundedBy?: string }) { return this.request<ReferralCostSettings>('/referrals/cost-cap', 'POST', input); }
+  downloadReferralPayouts() { return this.download('/referrals/payouts.csv', 'bravus-repasses-indicacao.csv'); }
 }
 
 function saveFile(blob: Blob, filename: string) {

@@ -1,6 +1,7 @@
 import { recordedPartnerGatewayCost } from './partner-business.ts';
 import { businessToday, calculateMarketingSummary, payoutNet, saleEarnings, validDate } from './domain.ts';
 import type { AdminAttendant, AdminCost, AdminPayout, AdminSale, AccountKind, MarketingSummary, PartnerAdsCost } from './domain.ts';
+import type { ReferralPayoutState, ReferralPayoutView } from './referral-domain.ts';
 
 export const auditActions = {
   'sale.approved': 'Venda aprovada', 'sale.rejected': 'Venda recusada',
@@ -17,6 +18,22 @@ export const auditActions = {
   'partner.gateway_cost_recorded': 'Custo do gateway do parceiro registrado',
   'partner.tariff_changed': 'Taxa individual do parceiro alterada com vigência',
   'partner.dated_sale_repriced': 'Venda atualizada pela taxa individual vigente',
+  'referral.invite_created': 'Convite de indicação criado',
+  'referral.invite_revoked': 'Convite de indicação revogado',
+  'referral.application_submitted': 'Solicitação de indicação enviada',
+  'referral.approved': 'Indicação aprovada',
+  'referral.rejected': 'Indicação recusada',
+  'referral.pilot_updated': 'Piloto de indicação atualizado',
+  'referral.rule_published': 'Taxa de indicação publicada',
+  'referral.credited': 'Crédito de indicação lançado',
+  'referral.refund_recorded': 'Estorno de indicação registrado',
+  'referral.reversed': 'Crédito de indicação revertido',
+  'referral.payout_reserved': 'Reserva de repasse de indicação criada',
+  'referral.payout_confirmed': 'Repasse de indicação confirmado',
+  'referral.payout_cancelled': 'Reserva de repasse de indicação cancelada',
+  'referral.payout_reviewed': 'Reserva de repasse devolvida à revisão',
+  'referral.payout_settings_updated': 'Configuração de repasse de indicação atualizada',
+  'referral.cost_cap_updated': 'Teto de custo do incentivo atualizado',
 } as const;
 export type AuditAction = keyof typeof auditActions;
 export type AuditValues = Record<string, string | number | boolean | null>;
@@ -84,4 +101,13 @@ export function financialCsv(report: FinancialReport): string {
   const headings = ['Atendente', 'Início', 'Fim', 'Vendas aprovadas', 'Faturamento', 'Taxas de venda', 'Comissão após taxas de venda', 'ADS', 'Ajustes', 'Parte do atendente no saque', 'Valor gerado para repasse', 'Repasses brutos pagos', 'PIX líquido pago', 'Taxa total de saque', 'Parte BRAVUS no saque', 'Lucro BRAVUS', 'Movimentação de caixa', 'ADS próprios do parceiro (controle)', 'ADS totais do parceiro (controle)', 'Lucro do parceiro após ADS', 'ROI do parceiro (%)', 'Custo real do gateway'];
   const row = (name: string, values: FinancialTotals, marketing?: MarketingSummary) => [text(name), report.start, report.end, values.count, ...(['grossCents', 'gatewayFeeCents', 'commissionCents', 'adsCents', 'adjustmentsCents', 'attendantWithdrawalFeeCents', 'netCommissionCents', 'paidPayoutCents', 'paidPayoutNetCents', 'withdrawalGatewayFeeCents', 'businessWithdrawalFeeCents', 'businessProfitCents', 'cashMovementCents'] as const).map(key => (values[key] / 100).toFixed(2).replace('.', ',')), ...(['ownAdsCents', 'totalAdsCents', 'profitCents'] as const).map(key => marketing ? (marketing[key] / 100).toFixed(2).replace('.', ',') : ''), marketing?.roiPercent == null ? '' : marketing.roiPercent.toFixed(2).replace('.', ','), ((values.gatewayCostCents ?? values.gatewayFeeCents) / 100).toFixed(2).replace('.', ',')].join(';');
   return '\uFEFF' + [headings.map(text).join(';'), ...report.attendants.map(a => row(a.attendantName, a, a.marketing)), row('TOTAL', report.totals, report.marketing)].join('\r\n') + '\r\n';
+}
+
+/** CSV dos repasses de indicação (gate §7 da F4): exportação da lista administrativa. */
+export function referralPayoutsCsv(payouts: ReferralPayoutView[]): string {
+  const text = (value: string) => '"' + (/^[\s]*[=+\-@]/.test(value) ? "'" + value : value).replaceAll('"', '""') + '"';
+  const stateLabel = (state: ReferralPayoutState) => state === 'confirmed' ? 'Pago' : state === 'cancelled' ? 'Cancelado' : state === 'review' ? 'Em revisão' : 'Reservado';
+  const cents = (value: number) => (value / 100).toFixed(2).replace('.', ',');
+  const headings = ['Indicador', 'Valor', 'Estado', 'Referência externa', 'Comprovante', 'Responsável', 'Destino', 'Lote', 'Reservado em', 'Confirmado em'];
+  return '\uFEFF' + [headings.map(text).join(';'), ...payouts.map(payout => [text(payout.beneficiaryName), cents(payout.amountCents), text(stateLabel(payout.state)), text(payout.externalReference ?? ''), text(payout.receiptNote), text(payout.responsible), text(payout.destination), text(payout.batchId), payout.reservedAt, payout.confirmedAt ?? ''].join(';'))].join('\r\n') + '\r\n';
 }

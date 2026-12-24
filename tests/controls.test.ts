@@ -286,3 +286,17 @@ test('saques pagos entram uma vez no fechamento geral por data de Brasília, sem
   assert.equal(filtered.gatewayWithdrawals, undefined);
   assert.equal(filtered.totals.businessProfitCents, 0);
 });
+
+test('extrato Beehive separa débitos, saques manuais e créditos e não transmite dados bancários', async () => {
+  const { readStatementRows, readSummary } = await import('../src/beehive-statement.ts');
+  const header = ['Valor Final', 'Operação', 'Descrição', 'ID Transferência', 'Data', 'CNPJ'];
+  const row = (amount: number, note: string) => [amount, 'Saldo manual', note, null, '10/01/2025 22:00', 'empresa-teste'];
+  const debit = row(-101.25, 'Transferencia em processamento #1234');
+  const extracted = readStatementRows([header, debit, debit, row(-5, 'Saque manual'), row(2, 'Verifique seus dados bancários'),
+    [5, 'Pagamento recebido'], [-1, 'Reserva financeira']]);
+  assert.deepEqual(extracted.days, { '2025-01-10': [1,10125,1,500,1,200] });
+  assert.deepEqual(extracted.transfers, [{ date:'2025-01-10', debitCents:10125, providerId:'1234' }]);
+  assert.deepEqual(readSummary(extracted.days).transfers, []);
+  assert.throws(() => readStatementRows([header, debit, row(-50, 'Transferência em processamento #1234')]));
+  assert.throws(() => readSummary({ days: extracted.days, transfers: [] }));
+});

@@ -16,3 +16,9 @@ export type GatewayWithdrawalsView = {
   accounts: Record<GatewayWithdrawalProvider, GatewayWithdrawalAccount>;
   history: GatewayWithdrawal[];
 };
+
+/** The statement locates a debit. Only the authenticated provider can confirm the fee. */
+export type StatementDebit = { providerId: string; date: string; debitCents: number };
+export type ReconciliationResult =
+  | { outcome: 'imported' | 'existing'; feeCents: number }
+  | { outcome: 'pending' | 'failed' | 'unverified' | 'missingFee' | 'notFound' };

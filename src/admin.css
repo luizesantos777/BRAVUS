@@ -122,3 +122,10 @@
 @media (max-width: 600px) { .portal-tabs.partner-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); } .partner-tabs > button:last-child { grid-column: 1 / -1; } }
 
 .attendant-balance .partner-profit dd{color:#e7c857}.attendant-balance .negative dd{color:#f3a4ad}.partner-review-values dd{font-size:18px}.partner-report-metrics{margin-top:14px}
+
+.beehive-statement { margin: 18px 0; min-width: 0; }
+.beehive-statement summary { cursor: pointer; font-weight: 700; }
+.beehive-statement input, .beehive-statement progress { max-width: 100%; }
+.beehive-statement progress { accent-color: #ff6248; width: 100%; }
+.beehive-statement .table-scroll { max-height: 320px; }
+.beehive-statement p { font-size: 13px; line-height: 1.6; }

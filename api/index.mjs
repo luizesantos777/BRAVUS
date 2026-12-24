@@ -2241,6 +2241,7 @@ var PortalStore = class _PortalStore {
 
 // src/admin-domain.ts
 var auditActions = {
+  "gateway.reconciled": "Saque confirmado pela Beehive",
   "sale.approved": "Venda aprovada",
   "sale.rejected": "Venda recusada",
   "sale.cancelled": "Aprova\xE7\xE3o da venda cancelada",
@@ -2649,6 +2650,8 @@ function createPortalHandler(store, options = {}) {
             const route2 = url.pathname.slice(withdrawalPath.length).match(/^\/([a-f0-9-]{36})\/(confirm|refresh)$/);
             if (url.pathname === withdrawalPath && request.method === "GET") json(response, 200, await withdrawals.view());
             else if (url.pathname === withdrawalPath && request.method === "POST") json(response, 201, await withdrawals.quote(await readJson(request, 2048)));
+            else if (url.pathname === withdrawalPath + "/reconcile" && request.method === "POST")
+              json(response, 200, await withdrawals.reconcile(await readJson(request, 1024), actor));
             else if (url.pathname === withdrawalPath + "/beehive-credentials" && request.method === "POST")
               json(response, 200, await withdrawals.saveBeehiveCredentials(await readJson(request, 4096)));
             else if (route2 && request.method === "POST") {
@@ -3546,6 +3549,66 @@ var GatewayWithdrawals = class {
       await this.db.prepare("UPDATE gateway_withdrawals SET status=? WHERE id=? AND status='sending'").run(refused ? "failed" : "unknown", id);
     }
     return display(await this.row(id));
+  }
+  /** Only query the provider. This flow cannot quote, create or send a transfer. */
+  async reconcile(input, actor) {
+    const { providerId, debitCents, date } = fields(input);
+    if (typeof providerId !== "string" || !/^[1-9]\d{0,15}$/.test(providerId) || !Number.isSafeInteger(Number(providerId)) || !cents(debitCents) || debitCents === 0 || typeof date !== "string" || !validDate(date) || date > businessToday())
+      throw new PortalError(400, "Confira a refer\xEAncia, o d\xE9bito e a data do extrato.");
+    const matches = (amount2, fee2) => debitCents === amount2 || debitCents === amount2 + fee2;
+    const local = await this.db.prepare("SELECT amount_cents, fee_cents, created_at FROM gateway_withdrawals WHERE provider='beehive' AND provider_id=? AND status='paid'").get(providerId);
+    if (local && local.fee_cents != null) {
+      const fee2 = Number(local.fee_cents);
+      return matches(Number(local.amount_cents), fee2) && businessToday(new Date(String(local.created_at))) === date ? { outcome: "existing", feeCents: fee2 } : { outcome: "unverified" };
+    }
+    let transfer;
+    try {
+      transfer = fields(await this.checkoutRequest({ action: "transferStatus", id: providerId }));
+    } catch (cause) {
+      if (cause instanceof BeehiveResponseError && cause.httpStatus === 404) return { outcome: "notFound" };
+      throw new PortalError(503, "Consulta da Beehive indispon\xEDvel. A concilia\xE7\xE3o pode ser retomada.");
+    }
+    const { id, status, amount, fee, createdAt, recipientId, externalRef } = transfer;
+    if (String(id) !== providerId || !positive(recipientId) || !cents(amount) || !amount || typeof createdAt !== "string" || !/(Z|[+-]\d{2}:\d{2})$/.test(createdAt) || !Number.isFinite(Date.parse(createdAt)) || businessToday(new Date(createdAt)) !== date)
+      return { outcome: "unverified" };
+    if (status === "failed") return { outcome: "failed" };
+    if (status === "pending" || status === "bank_processing" || status === "processed") return { outcome: "pending" };
+    if (status !== "success" && status !== "transferred") return { outcome: "unverified" };
+    if (fee == null) return { outcome: "missingFee" };
+    if (!cents(fee) || !matches(amount, fee)) return { outcome: "unverified" };
+    const account = await this.account();
+    if (account.recipientId !== recipientId) return { outcome: "unverified" };
+    const reference = typeof externalRef === "string" && confirmId.test(externalRef) ? externalRef : "";
+    return this.db.transaction(async (db) => {
+      const rows2 = await db.prepare("SELECT * FROM gateway_withdrawals WHERE provider='beehive' AND (provider_id=? OR id=?)").all(providerId, reference);
+      if (rows2.length > 1) return { outcome: "unverified" };
+      const prior = rows2[0];
+      const key = prior ? String(prior.id) : randomUUID5();
+      if (prior) {
+        if (prior.provider_id != null && String(prior.provider_id) !== providerId || Number(prior.amount_cents) !== amount || businessToday(new Date(String(prior.created_at))) !== date)
+          return { outcome: "unverified" };
+        if (prior.status === "paid" && prior.fee_cents != null)
+          return Number(prior.fee_cents) === fee ? { outcome: "existing", feeCents: fee } : { outcome: "unverified" };
+        if (prior.status !== "paid" && (!["pending", "unknown", "sending"].includes(String(prior.status)) || reference !== key))
+          return { outcome: "unverified" };
+        await db.prepare("UPDATE gateway_withdrawals SET status='paid', provider_id=?, fee_cents=? WHERE id=?").run(providerId, fee, key);
+      } else {
+        const bank = { id: "", label: "Extrato Beehive", holder: "" };
+        await db.prepare(`INSERT INTO gateway_withdrawals
+          (id,provider,amount_cents,fee_cents,bank_summary,destination_hash,created_at,status,provider_id)
+          VALUES (?,'beehive',?,?,?,'external',?,'paid',?)`).run(key, amount, fee, JSON.stringify(bank), new Date(createdAt).toISOString(), providerId);
+      }
+      await appendAudit(
+        db,
+        actor,
+        "gateway.reconciled",
+        key,
+        "Saque Beehive",
+        prior ? { status: String(prior.status) } : null,
+        { status: "paid", amountCents: amount, feeCents: fee, date }
+      );
+      return { outcome: "imported", feeCents: fee };
+    });
   }
   async refresh(id, input) {
     const current = display(await this.row(id));

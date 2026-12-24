@@ -7,7 +7,7 @@ import { financialCsv } from './admin-domain.ts';
 import type { AuditPage, BackupRecord, BackupStatus, FinancialReport } from './admin-domain.ts';
 import { receiptViewFromBlob, receiptViewFromInput } from './receipts.ts';
 import type { ReceiptView } from './receipts.ts';
-import type { GatewayWithdrawal, GatewayWithdrawalProvider, GatewayWithdrawalsView } from './gateway-withdrawal-domain.ts';
+import type { StatementDebit, ReconciliationResult, GatewayWithdrawal, GatewayWithdrawalProvider, GatewayWithdrawalsView } from './gateway-withdrawal-domain.ts';
 import type { ReferralAdminView, ReferralApproval, ReferralPilotInput, ReferralPilotState, ReferralPayoutSettings, ReferralPayoutView, ReferralRuleState, ReferralCostSettings } from './referral-domain.ts';
 
 export const adminUnavailable = !import.meta.env.VITE_API_URL && window.location.hostname.endsWith('.github.io');
@@ -39,6 +39,9 @@ export class AdminClient {
   audit(start: string, end: string, action = '', page = 1) { return this.request<AuditPage>('/audit?' + new URLSearchParams({ start, end, action, page: String(page) })); }
   backups() { return this.request<BackupStatus>('/backups'); }
   createBackup() { return this.request<BackupRecord>('/backups', 'POST', undefined, 120_000); }
+  reconcileWithdrawal(debit: StatementDebit) {
+    return this.request<ReconciliationResult>('/gateway-withdrawals/reconcile', 'POST', debit, 55_000);
+  }
   gatewayWithdrawals() { return this.request<GatewayWithdrawalsView>('/gateway-withdrawals', 'GET', undefined, 45_000); }
   saveBeehiveCredentials(publicKey: string, secretKey: string) {
     return this.request<{ configured: true }>('/gateway-withdrawals/beehive-credentials', 'POST', { publicKey, secretKey }, 45_000);

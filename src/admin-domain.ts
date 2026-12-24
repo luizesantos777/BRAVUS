@@ -4,6 +4,7 @@ import type { AdminAttendant, AdminCost, AdminPayout, AdminSale, AccountKind, Ma
 import type { ReferralPayoutState, ReferralPayoutView } from './referral-domain.ts';
 
 export const auditActions = {
+  'gateway.reconciled': 'Saque confirmado pela Beehive',
   'sale.approved': 'Venda aprovada', 'sale.rejected': 'Venda recusada',
   'sale.cancelled': 'Aprovação da venda cancelada',
   'sales.submitted': 'Vendas lançadas', 'costs.updated': 'Custos alterados', 'partner.ads_updated': 'ADS próprio do parceiro alterado',

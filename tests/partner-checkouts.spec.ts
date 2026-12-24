@@ -15,7 +15,7 @@ async function changeStoredCheckout(page: Page, pending: boolean) {
     };
   }), pending);
 }
-test('parceiro vê um único gateway de 12% + R$ 2, recupera rascunho e os outros vendedores conservam suas opções', async ({ page }, info) => {
+test('parceiro usa um único gateway de 12% + R$ 2 sem expor taxas, recupera rascunho e os outros vendedores conservam suas opções', async ({ page }, info) => {
   const token = `fixture_${info.project.name}_exclusive_01234567890123456789`, headers = { Authorization: `Bearer ${token}` };
   const portal = await (await page.request.get('/api/portal', { headers })).json(), id = portal.checkouts[0].id;
   await page.goto(`/#/atendente/${token}`);
@@ -24,7 +24,7 @@ test('parceiro vê um único gateway de 12% + R$ 2, recupera rascunho e os outro
   await expect(page).toHaveTitle('Lucro Certo Pay — Portal do Parceiro Lucro Certo Pay');
   const summary = page.locator('.financial-panel');
   await expect(summary).toContainText('EXTRATO FINANCEIRO DO PARCEIRO');
-  await expect(summary).toContainText('12%'); await expect(summary).not.toContainText('12,00%'); await expect(page.getByLabel('Taxas das vendas do parceiro', { exact: true })).toHaveCount(0);
+  await expect(summary).not.toContainText('12%'); await expect(summary).not.toContainText('12,00%'); await expect(page.getByLabel('Taxas das vendas do parceiro', { exact: true })).toHaveCount(0);
   await expect(summary).not.toContainText('50%'); await expect(summary).not.toContainText('COMISSÕES');
   await expect(summary).not.toContainText('BRAVUS após taxas'); await expect(summary).not.toContainText('Repasse por gasto');
   await expect(page.getByLabel('ADS próprio do parceiro', { exact: true })).toContainText('Sem desconto no repasse');

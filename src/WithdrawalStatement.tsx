@@ -67,7 +67,7 @@ export default function WithdrawalStatement({ client, refresh }: Props) {
     }
   }
 
-  return <details className="panel beehive-statement">
+  return <details className="panel beehive-statement" open={new URLSearchParams(window.location.search).get('aba') === 'conciliar-beehive'}>
     <summary>Conferir extrato da Beehive</summary>
     <p>Escolha o extrato da Beehive (XLSX) ou o resumo em JSON. O arquivo é lido nesta aba.</p>
     <input disabled={running || loading} type="file" accept=".xlsx,.json" aria-label="Extrato da Beehive" onChange={event => {

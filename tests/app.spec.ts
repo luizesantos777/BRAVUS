@@ -144,6 +144,7 @@ test('prints grandes da galeria são reduzidos e chegam com imagem ao administra
 test('galeria sem MIME aceita o print, erros de anexo ficam na venda e substituição inválida não reaproveita o anterior', async ({ page }) => {
   await page.goto('/');
   const input = page.getByLabel('Print da venda 1', { exact: true });
+  await expect(input).toBeEnabled();
   for (const mimeType of ['', 'application/octet-stream']) {
     await input.setInputFiles({ ...image, name: 'galeria.jpg', mimeType });
     await expect(page.locator('.attachment-detail')).toContainText('galeria.jpg');

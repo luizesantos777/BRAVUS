@@ -57,7 +57,7 @@ for(const driver of ['sqlite','libsql'] as const)test(driver+': migração isola
   const profile=await store.profile({id:partner.id});assert.deepEqual(profile.partnerFeeRules,rules);
   await store.saveProfile({id:partner.id},{name:'Parceiro',email:'',phone:'',pixType:'email',pixKey:'fixture@example.test',pixOwner:'Parceiro',partnerFeeRules:[]});assert.deepEqual((await store.profile({id:partner.id})).partnerFeeRules,rules);
   const portal=await store.portal({id:partner.id},'all');assert.equal(portal.checkouts[0].feeBps,1400);assert.equal(portal.finance.commissionCents,8600+8400);assert.equal(portal.finance.availableCents,8600+8400-1000);
-  const admin=(await store.adminDashboard()).attendants.find(a=>a.id===partner.id)!;assert.deepEqual(admin.partnerFeeRules,rules);assert.equal(admin.finance.transactionFeeCents,1400+1600);assert.equal(admin.business!.gatewayCostCents,800);
+  const admin=(await store.adminDashboard()).attendants.find(a=>a.id===partner.id)!;assert.deepEqual(admin.partnerFeeRules,rules);assert.equal(admin.finance.transactionFeeCents,1400+1600);assert.equal(admin.business!.gatewayCostCents,1600);
   const report=await readFinancialReport(store,'2026-11-12','2026-11-13',partner.id);assert.equal(report.totals.gatewayFeeCents,3000);
   await store.recordSales({id:partner.id},input('2026-11-12'),'fixture_dated_backdated');await store.recordSales({id:partner.id},input('2026-11-13'),'fixture_dated_new');
   const sales=await store.sales({id:partner.id});assert.ok(sales.filter(s=>s.date==='2026-11-12').every(s=>s.feeCents===1400));assert.ok(sales.filter(s=>s.date==='2026-11-13'&&s.amountCents===10000).every(s=>s.feeCents===1600));assert.equal(saleEarnings(sales.find(s=>s.date==='2026-11-13'&&s.amountCents===10000)!),8400);

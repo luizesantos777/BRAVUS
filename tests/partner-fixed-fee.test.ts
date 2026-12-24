@@ -82,7 +82,7 @@ for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: novas taxas
     assert.ok(!JSON.stringify(publicData).includes('gatewayCostCents'));
     const small = publicData.sales.find(sale => sale.amountCents === 600)!;assert.equal(saleEarnings(small), 328);
     const report = await readFinancialReport(store, businessToday(), businessToday(), first.id);
-    assert.equal(report.totals.gatewayFeeCents, 4228);assert.equal(report.totals.gatewayCostCents, 1177);assert.equal(report.totals.businessProfitCents, 2801);
+    assert.equal(report.totals.gatewayFeeCents, 4228);assert.equal(report.totals.gatewayCostCents, 2314);assert.equal(report.totals.businessProfitCents, 1664);
     assert.equal(report.totals.paidPayoutNetCents, 1750);
     const audits = await readAudit(store, new URLSearchParams({ action: 'partner.sale_tariff_updated' }));assert.equal(audits.total, 7);
     assert.ok(audits.entries.every(entry => Number(entry.after?.feeCents) - Number(entry.before?.feeCents) === 200));

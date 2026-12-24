@@ -107,7 +107,8 @@ test('administrador cadastra parceiro com link individual e venda de R$ 100 libe
   expect(settled.finance.availableCents).toBe(0);expect(settled.finance.paidPayoutNetCents).toBe(8600);
   expect(settled.payouts[0].withdrawalFeeCents).toBe(0);expect(settled.payouts[0].gatewayFeeCents).toBe(0);
   await partnerPage.getByRole('tab', { name: /Repasses/ }).click();
-  await expect(partnerPage.locator('.payouts-panel .payout-help')).toContainText('sem taxa de saque');
+  await expect(partnerPage.locator('.payouts-panel .payout-help')).toContainText('O valor registrado para pagamento é enviado no PIX.');
+  await expect(partnerPage.locator('.payouts-panel')).toContainText('86,00');
   expect(errors).toEqual([]);
   await partnerPage.screenshot({ path: info.outputPath('parceiro-venda-100-saldo-86.png'), fullPage: true });
   await partnerPage.close();

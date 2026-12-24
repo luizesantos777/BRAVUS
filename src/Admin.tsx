@@ -48,7 +48,11 @@ function PartnerRate({ checkout, rules }: { checkout?: Checkout; rules?: import(
 }
 export default function Admin() {
   const [key, setKey] = useState(''), [client, setClient] = useState<AdminClient | null>(null), [data, setData] = useState<AdminDashboard | null>(null);
-  const [tab, setTab] = useState<'sales' | 'costs' | 'attendants' | 'referrals' | 'payouts' | 'settings' | 'reports' | 'history' | 'backups' | 'gateway-withdrawals'>(new URLSearchParams(window.location.search).get('aba') === 'indicacoes' ? 'referrals' : 'sales');
+  const [tab, setTab] = useState<'sales' | 'costs' | 'attendants' | 'referrals' | 'payouts' | 'settings' | 'reports' | 'history' | 'backups' | 'gateway-withdrawals'>(() => {
+    const tab = new URLSearchParams(window.location.search).get('aba');
+    if (tab === 'conciliar-beehive') return 'reports';
+    return tab === 'indicacoes' ? 'referrals' : 'sales';
+  });
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [liveError, setLiveError] = useState(''), [reviewReset, setReviewReset] = useState(0), refreshVersion = useRef(0), backupDay = useRef(businessToday());
   const [createOpen, setCreateOpen] = useState(false), [invitation, setInvitation] = useState<Invitation | null>(null), [showLink, setShowLink] = useState(false);

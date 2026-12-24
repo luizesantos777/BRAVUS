@@ -169,6 +169,82 @@ test('saque Beehive exige acesso administrativo, confirma a tarifa e concilia um
   assert.equal(updated.accounts.beehive.available, true);
   assert.doesNotMatch(JSON.stringify(updated), /pk_fixture_public|sk_fixture_secret/);
 });
+async function reconciliationFixture(t: TestContext) {
+  const date = '2025-01-10';
+  const actions: string[] = [];
+  const records = new Map<string, Record<string, unknown>>();
+  const transport: typeof fetch = async (url, init) => {
+    const body = JSON.parse(String(init?.body));
+    actions.push(body.action);
+    assert.equal(String(url), 'https://pagamento.bravuspix.shop/api/integrations/omega-beehive');
+    assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer ' + beehiveBridgeToken);
+    if (body.action === 'account') return Response.json({
+      revision: 'a'.repeat(64),
+      company: { id: 1, defaultRecipient: { id: 2, document: { number: '12345678901' } },
+        permissions: { transferEnabled: true, transferWithSecretEnabled: false, transferPriceCents: 999, transferPricePercent: 0, maxTransferAmount: 50000 } },
+      balance: { recipientId: 2, amount: 0 }, banks: [],
+    });
+    assert.equal(body.action, 'transferStatus');
+    const record = records.get(body.id);
+    if (!record) return Response.json({ error: 'Unknown transfer' }, { status: 404 });
+    return Response.json({ id: Number(body.id), recipientId: 2, createdAt: '2025-01-11T02:59:59Z', externalRef: null,
+      amount: 10000, fee: 125, status: 'success', ...record });
+  };
+  const { call, store } = await fixture(t, { withdrawalTransport: transport });
+  const post = (body: unknown, key = adminKey) => call('/api/admin/gateway-withdrawals/reconcile', key,
+    { method: 'POST', body: JSON.stringify(body) });
+  const reconcile = async (providerId: string, debitCents = 10125) => {
+    const response = await post({ providerId, date, debitCents });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  t.after(() => assert.ok(actions.every(action => ['account', 'transferStatus'].includes(action))));
+  return { store, records, actions, post, reconcile, date };
+}
+
+test('conciliação da Beehive exige administrador e só contabiliza uma vez a tarifa histórica confirmada', async t => {
+  const { store, records, actions, post, reconcile, date } = await reconciliationFixture(t);
+  const input = { providerId: '621', debitCents: 10125, date };
+  assert.equal((await post(input, tokenA)).status, 401);
+  assert.equal((await post(input, '')).status, 401);
+  for (const invalid of [{ providerId: 'abc' }, { debitCents: -5 }, { debitCents: 1.2 }, { date: '2025-02-30' }]) {
+    assert.equal((await post({ ...input, ...invalid })).status, 400);
+  }
+  assert.deepEqual(actions, []);
+  records.set('621', {});
+  records.set('622', { status: 'transferred', fee: 200 });
+  assert.equal((await reconcile('621')).outcome, 'imported');
+  assert.equal((await reconcile('621')).outcome, 'existing');
+  assert.equal((await reconcile('622', 10000)).outcome, 'imported');
+  const report = await readFinancialReport(store, date, date);
+  assert.deepEqual(report.gatewayWithdrawals, { count: 2, amountCents: 20000, feeCents: 325, missingFees: 0 });
+  assert.equal(report.totals.businessProfitCents, -325);
+  assert.equal(report.totals.cashMovementCents, -325);
+  assert.equal(report.totals.paidPayoutCents, 0);
+  assert.equal((await readFinancialReport(store, '2025-01-11', '2025-01-11')).gatewayWithdrawals?.count, 0);
+});
+
+test('conciliação da Beehive não registra tarifas ausentes, estados incertos ou transferências divergentes', async t => {
+  const { store, records, reconcile } = await reconciliationFixture(t);
+  assert.equal((await reconcile('620')).outcome, 'notFound');
+  const cases: [Record<string, unknown>, string][] = [
+    [{ status: 'pending' }, 'pending'],
+    [{ status: 'bank_processing' }, 'pending'],
+    [{ status: 'failed' }, 'failed'],
+    [{ fee: undefined }, 'missingFee'],
+    [{ recipientId: 9 }, 'unverified'],
+    [{ id: 900 }, 'unverified'],
+    [{ createdAt: '2025-01-11T03:00:00Z' }, 'unverified'],
+    [{ amount: 9999 }, 'unverified'],
+  ];
+  for (const [index, [record, outcome]] of cases.entries()) {
+    const id = String(621 + index);
+    records.set(id, record);
+    assert.equal((await reconcile(id)).outcome, outcome, JSON.stringify(record));
+  }
+  assert.equal(Number((await store.sql.prepare('SELECT COUNT(*) AS count FROM gateway_withdrawals').get())?.count), 0);
+});
+
 test('checkout individual identifica atendentes e parceiros ativos sem expor o acesso privado', async t => {
   const { store, a, b, call } = await fixture(t);
   const partner = await store.createPartner('Parceiro Teste');
@@ -1424,4 +1500,24 @@ test('migração mantém taxas inteiras históricas e salva o rateio das próxim
     assert.equal(saved.feeCents, 1699); assert.equal(saved.attendantFeeCents, 850);
     assert.equal((await store.portal(auth)).finance.availableCents, 4451);
   } finally { store?.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('conciliação da Beehive resolve um envio incerto, preserva o destino e não duplica uma taxa zero', async t => {
+  const { store, records, reconcile } = await reconciliationFixture(t);
+  const reference = randomUUID();
+  await store.sql.prepare(`INSERT INTO gateway_withdrawals
+    (id,provider,amount_cents,fee_cents,bank_summary,destination_hash,created_at,status)
+    VALUES (?,'beehive',10000,333,'{}','destino','2025-01-10T22:45:00Z','unknown')`).run(reference);
+  records.set('654', { externalRef: reference, fee: 0 });
+  const results = await Promise.all([reconcile('654', 10000), reconcile('654', 10000)]);
+  assert.deepEqual(results.map(r => r.outcome).sort(), ['existing', 'imported']);
+  const rows = await store.sql.prepare('SELECT * FROM gateway_withdrawals').all();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, reference);
+  assert.equal(rows[0].status, 'paid');
+  assert.equal(rows[0].fee_cents, 0);
+  assert.equal(rows[0].destination_hash, 'destino');
+  assert.equal((await store.sql.prepare("SELECT COUNT(*) n FROM audit_events WHERE action='gateway.reconciled'").get())?.n, 1);
+  records.set('655', { externalRef: reference });
+  assert.equal((await reconcile('655')).outcome, 'unverified');
 });

@@ -24,16 +24,20 @@ const receipt = { name: 'custo.png', mime: 'image/png', base64: 'iVBORw0KGgoAAAA
 const batch = (amounts: string[], checkoutId?: string) => ({ date: today, sales: amounts.map(amount => ({ amount, checkoutId, time: '12:00', note: 'Transação sintética', receipt, gatewayCostCents: 0 })) });
 const privateSales = async (store: PortalStore, id: string) => (await store.adminSales('all', id)).sales;
 
-test('3% + R$ 1,00 é um custo por transação; vendas pequenas podem ter margem negativa', () => {
+test('Fechamento usa 6% + R$ 2,00 por venda e preserva o custo original do checkout', () => {
   for (const [amount, expected] of [[10000, 400], [21900, 757], [50000, 1600], [300000, 9100], [500, 115], [5, 100]]) assert.equal(partnerGatewayCost(amount), expected);
   assert.equal(partnerGatewayCost(10000, { basisPoints: 599, fixedCents: 199, rounding: 'nearest' }), 798);
   assert.equal(partnerGatewayCost(10000, { basisPoints: 700, fixedCents: 200, rounding: 'nearest' }), 900);
   for (const amount of [0, -1, 1.1, NaN, Infinity]) assert.throws(() => partnerGatewayCost(amount));
+  const rounded = calculatePartnerBusiness([1008, 1008, 1009].map(amountCents => ({
+    amountCents, feeCents: 300, gatewayCostCents: 777, date: today, status: 'approved' as const
+  })), 'all', today);
+  assert.equal(rounded.gatewayCostCents, 260 + 260 + 261);
   const five = calculatePartnerBusiness(Array.from({ length: 5 }, () => ({ amountCents: 10000, feeCents: 1200, status: 'approved' as const, date: today })), 'all', today);
-  assert.deepEqual(five, { saleCount: 5, partnerFeeCents: 6000, gatewayCostCents: 2000, profitCents: 4000 });
+  assert.deepEqual(five, { saleCount: 5, partnerFeeCents: 6000, gatewayCostCents: 4000, profitCents: 2000 });
   const one = calculatePartnerBusiness([{ amountCents: 50000, feeCents: 6000, status: 'approved', date: today }], 'all', today);
-  assert.equal(one.gatewayCostCents, 1600);assert.equal(one.profitCents, 4400);
-  assert.equal(calculatePartnerBusiness([{ amountCents: 500, feeCents: 60, status: 'approved', date: today }], 'all', today).profitCents, -55);
+  assert.equal(one.gatewayCostCents, 3200);assert.equal(one.profitCents, 2800);
+  assert.equal(calculatePartnerBusiness([{ amountCents: 500, feeCents: 60, status: 'approved', date: today }], 'all', today).profitCents, -170);
   assert.equal(recordedPartnerGatewayCost({ amountCents: 10000, gatewayCostCents: 777 }), 777);
   assert.equal(recordedPartnerGatewayCost({ amountCents: 10000, gatewayCostCents: 0 }), 0);
 });
@@ -73,10 +77,10 @@ for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: custo hist�
     assert.deepEqual(await store.portal({ id: ordinary.id }, 'all'), ordinaryBefore);
     assert.deepEqual(await store.receipt(auth, initial[0].receiptId), receiptBefore);
     const accountAdmin = (await store.adminDashboard()).attendants.find(row => row.id === account.id)!;
-    assert.deepEqual(accountAdmin.business, { saleCount: 1, partnerFeeCents: 2828, gatewayCostCents: 757, profitCents: 2071 });
+    assert.deepEqual(accountAdmin.business, { saleCount: 1, partnerFeeCents: 2828, gatewayCostCents: 1514, profitCents: 1314 });
     const report = await readFinancialReport(store, today, today, account.id);
-    assert.equal(report.totals.gatewayFeeCents, 2828);assert.equal(report.totals.gatewayCostCents, 757);assert.equal(report.totals.businessProfitCents, 2071);
-    assert.equal(report.totals.netCommissionCents, 19072);assert.equal(report.totals.cashMovementCents, 19143);
+    assert.equal(report.totals.gatewayFeeCents, 2828);assert.equal(report.totals.gatewayCostCents, 1514);assert.equal(report.totals.businessProfitCents, 1314);
+    assert.equal(report.totals.netCommissionCents, 19072);assert.equal(report.totals.cashMovementCents, 18386);
     const audits = await readAudit(store, new URLSearchParams({ action: 'partner.gateway_cost_recorded' }));assert.equal(audits.total, 3);
     assert.ok(audits.entries.every(row => row.before?.gatewayCostCents === null && row.after?.feeBps === 300 && row.after?.fixedFeeCents === 100));
     await store.rotateToken(account.id);store.close();store = await open();
@@ -119,7 +123,7 @@ test('API guarda custo por venda, ignora custo adulterado e mantém margem priva
     assert.ok(!JSON.stringify(data).includes('gatewayCostCents'));assert.ok(!JSON.stringify(data).includes('partnerFeeCents'));assert.ok(!JSON.stringify(data).includes('3% + R$ 1,00'));
   }
   const adminResponse = await call('/api/admin/dashboard', key);assert.equal(adminResponse.status, 200);
-  const admin = await adminResponse.json();assert.deepEqual(admin.attendants[0].business, { saleCount: 5, partnerFeeCents: 7000, gatewayCostCents: 2000, profitCents: 5000 });
+  const admin = await adminResponse.json();assert.deepEqual(admin.attendants[0].business, { saleCount: 5, partnerFeeCents: 7000, gatewayCostCents: 4000, profitCents: 3000 });
   assert.equal(admin.attendants[0].finance.availableCents, 43000);
   assert.ok((await privateSales(store, account.id)).every(sale => sale.gatewayCostCents === 400));
   assert.equal((await call('/api/admin/dashboard', token)).status, 401);

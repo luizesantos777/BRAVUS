@@ -1,4 +1,4 @@
-import { recordedPartnerGatewayCost, partnerGatewayCostLabel } from './partner-business.ts';
+import { reportingGatewayCost, partnerGatewayCostLabel } from './partner-business.ts';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { Check, ChevronLeft, ChevronRight, FileImage, LoaderCircle, RotateCcw, X } from 'lucide-react';
@@ -16,14 +16,16 @@ function ReviewModal({ title, close, busy = false, children }: { title: string; 
 }
 
 function SaleValues({ sale, partner }: { sale: AdminSale; partner: boolean }) {
+  const gatewayCost = reportingGatewayCost(sale.amountCents);
   const outcome = sale.cancelledAt ? 'cancelado' : sale.status === 'pending' ? 'a liberar' : sale.status === 'rejected' ? 'recusado' : 'liberado';
   const values: [string, number][] = partner ? [
     ['Valor da venda', sale.amountCents], ['Taxa da venda', sale.feeCents], [`Valor do parceiro ${outcome}`, saleEarnings(sale)],
-    ['Custo do gateway Lucro Certo Pay', recordedPartnerGatewayCost(sale)],
-    [sale.status === 'approved' ? 'Lucro Lucro Certo Pay nas taxas' : 'Lucro Lucro Certo Pay projetado', sale.feeCents - recordedPartnerGatewayCost(sale)],
+    ['Custo do gateway Lucro Certo Pay', gatewayCost],
+    [sale.status === 'approved' ? 'Lucro Lucro Certo Pay nas taxas' : 'Lucro Lucro Certo Pay projetado', sale.feeCents - gatewayCost],
   ] : [
-    ['Valor da venda', sale.amountCents], ['Taxa total do gateway', sale.feeCents], ['Taxa do atendente', attendantSaleFee(sale)],
-    ['Taxa da Lucro Certo Pay', sale.feeCents - attendantSaleFee(sale)], ['Lucro Certo Pay após taxas', sale.amountCents - sale.feeCents - saleEarnings(sale)],
+    ['Valor da venda', sale.amountCents], ['Taxa registrada na venda', sale.feeCents], ['Taxa do atendente', attendantSaleFee(sale)],
+    ['Taxa da Lucro Certo Pay', sale.feeCents - attendantSaleFee(sale)], ['Custo do gateway Lucro Certo Pay', gatewayCost],
+    [sale.status === 'approved' ? 'Lucro Certo Pay após taxas' : 'Lucro Certo Pay projetado', sale.amountCents - gatewayCost - saleEarnings(sale)],
     [`Comissão ${sale.cancelledAt ? 'cancelada' : sale.status === 'pending' ? 'a liberar' : sale.status === 'rejected' ? 'recusada' : 'liberada'}`, saleEarnings(sale)],
   ];
   return <dl className={'review-values' + (partner ? ' partner-review-values' : '')}>{values.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{money(value)}</dd></div>)}</dl>;
@@ -60,7 +62,7 @@ export default function AdminSales({ client, attendants, refreshKey, resetKey, p
       <div className="review-sale-heading"><div><strong>{sale.attendantName}</strong><small>{dateLabel(sale.date)} às {sale.time} · {sale.checkoutName}</small></div><span className={`sale-status ${sale.status}`}>{saleStatusLabel(sale)}</span></div>
       <ReceiptDuplicateWarning sale={sale} />
       <SaleValues sale={sale} partner={partnerSale(sale)} />
-      {partnerSale(sale) && <p className="review-note">Custo Lucro Certo Pay: {partnerGatewayCostLabel()}. A diferença entre a taxa registrada nesta venda e esse custo compõe o lucro Lucro Certo Pay nas taxas. O restante da venda fica para o parceiro. Só vendas aprovadas entram no fechamento.</p>}
+      <p className="review-note">Custo do gateway de {partnerGatewayCostLabel()}. {partnerSale(sale) && <>A diferença entre a taxa registrada nesta venda e esse custo compõe o lucro Lucro Certo Pay nas taxas. O restante da venda fica para o parceiro. </>}Só vendas aprovadas entram no fechamento.</p>
       {sale.note && <p className="review-note">{sale.note}</p>}{sale.reviewNote && <p className="review-note"><strong>{sale.cancelledAt ? 'Motivo do cancelamento' : sale.status === 'rejected' ? 'Motivo da recusa' : 'Observação da análise'}:</strong> {sale.reviewNote}</p>}
       <div className="review-actions"><button className="button secondary" onClick={() => void openReceipt(sale.receiptId)}><FileImage size={14} />Ver comprovante</button>{sale.status === 'pending' && <><button className="button secondary reject-sale" disabled={busy} onClick={() => { setDecision({ sale, status: 'rejected' }); setNote(''); }}><X size={14} />Recusar venda</button><button className="button primary" disabled={busy} onClick={() => { setDecision({ sale, status: 'approved' }); setNote(''); }}><Check size={14} />Aprovar pendência histórica</button></>}{sale.status === 'approved' && <><button className="button secondary reject-sale" disabled={busy} onClick={() => { setDecision({ sale, status: 'refunded' }); setNote(''); setRefundAmount(''); }}><RotateCcw size={14} />Estornar</button><button className="button secondary reject-sale" disabled={busy} onClick={() => { setDecision({ sale, status: 'cancelled' }); setNote(''); }}><X size={14} />Cancelar venda aprovada</button></>}</div>
     </article>)}</div> : <div className="empty"><Check size={28} /><h3>Nenhuma venda nesta lista</h3><p>Os registros históricos de atendentes e parceiros aparecerão aqui para revisão.</p></div>}

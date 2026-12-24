@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { amountToCents } from '../src/domain.ts';
+import { appendAudit } from './controls-schema.ts';
+import type { ReconciliationResult } from '../src/gateway-withdrawal-domain.ts';
+import { amountToCents, businessToday, validDate } from '../src/domain.ts';
 import type { GatewayBank, GatewayWithdrawal, GatewayWithdrawalAccount, GatewayWithdrawalsView } from '../src/gateway-withdrawal-domain.ts';
 import type { SqlDatabase, SqlRow } from './database.ts';
 import { PortalError } from './store.ts';
@@ -236,6 +238,70 @@ export class GatewayWithdrawals {
       await this.db.prepare("UPDATE gateway_withdrawals SET status=? WHERE id=? AND status='sending'").run(refused ? 'failed' : 'unknown', id);
     }
     return display(await this.row(id));
+  }
+
+  /** Only query the provider. This flow cannot quote, create or send a transfer. */
+  async reconcile(input: unknown, actor: { id: string; name: string }): Promise<ReconciliationResult> {
+    const { providerId, debitCents, date } = fields(input);
+    if (typeof providerId !== 'string' || !/^[1-9]\d{0,15}$/.test(providerId) || !Number.isSafeInteger(Number(providerId)) ||
+        !cents(debitCents) || debitCents === 0 || typeof date !== 'string' || !validDate(date) || date > businessToday())
+      throw new PortalError(400, 'Confira a referência, o débito e a data do extrato.');
+
+    const matches = (amount: number, fee: number) => debitCents === amount || debitCents === amount + fee;
+    const local = await this.db.prepare("SELECT amount_cents, fee_cents, created_at FROM gateway_withdrawals WHERE provider='beehive' AND provider_id=? AND status='paid'").get(providerId);
+    if (local && local.fee_cents != null) {
+      const fee = Number(local.fee_cents);
+      return matches(Number(local.amount_cents), fee) && businessToday(new Date(String(local.created_at))) === date
+        ? { outcome: 'existing', feeCents: fee } : { outcome: 'unverified' };
+    }
+
+    let transfer: Record<string, unknown>;
+    try {
+      transfer = fields(await this.checkoutRequest({ action: 'transferStatus', id: providerId }));
+    } catch (cause) {
+      if (cause instanceof BeehiveResponseError && cause.httpStatus === 404) return { outcome: 'notFound' };
+      throw new PortalError(503, 'Consulta da Beehive indisponível. A conciliação pode ser retomada.');
+    }
+    const { id, status, amount, fee, createdAt, recipientId, externalRef } = transfer;
+    if (String(id) !== providerId || !positive(recipientId) || !cents(amount) || !amount ||
+        typeof createdAt !== 'string' || !/(Z|[+-]\d{2}:\d{2})$/.test(createdAt) ||
+        !Number.isFinite(Date.parse(createdAt)) || businessToday(new Date(createdAt)) !== date)
+      return { outcome: 'unverified' };
+    if (status === 'failed') return { outcome: 'failed' };
+    if (status === 'pending' || status === 'bank_processing' || status === 'processed') return { outcome: 'pending' };
+    if (status !== 'success' && status !== 'transferred') return { outcome: 'unverified' };
+    if (fee == null) return { outcome: 'missingFee' };
+    if (!cents(fee) || !matches(amount, fee)) return { outcome: 'unverified' };
+    const account = await this.account();
+    if (account.recipientId !== recipientId) return { outcome: 'unverified' };
+
+    // Re-check under a write lock, including a portal submission that lost its response.
+    const reference = typeof externalRef === 'string' && confirmId.test(externalRef) ? externalRef : '';
+    return this.db.transaction<ReconciliationResult>(async db => {
+      const rows = await db.prepare("SELECT * FROM gateway_withdrawals WHERE provider='beehive' AND (provider_id=? OR id=?)").all(providerId, reference);
+      if (rows.length > 1) return { outcome: 'unverified' };
+      const prior = rows[0];
+      const key = prior ? String(prior.id) : randomUUID();
+      if (prior) {
+        if ((prior.provider_id != null && String(prior.provider_id) !== providerId) ||
+            Number(prior.amount_cents) !== amount || businessToday(new Date(String(prior.created_at))) !== date)
+          return { outcome: 'unverified' };
+        if (prior.status === 'paid' && prior.fee_cents != null)
+          return Number(prior.fee_cents) === fee ? { outcome: 'existing', feeCents: fee } : { outcome: 'unverified' };
+        if (prior.status !== 'paid' && (!['pending', 'unknown', 'sending'].includes(String(prior.status)) || reference !== key))
+          return { outcome: 'unverified' };
+        await db.prepare("UPDATE gateway_withdrawals SET status='paid', provider_id=?, fee_cents=? WHERE id=?").run(providerId, fee, key);
+      } else {
+        const bank = { id: '', label: 'Extrato Beehive', holder: '' };
+        await db.prepare(`INSERT INTO gateway_withdrawals
+          (id,provider,amount_cents,fee_cents,bank_summary,destination_hash,created_at,status,provider_id)
+          VALUES (?,'beehive',?,?,?,'external',?,'paid',?)`)
+          .run(key, amount, fee, JSON.stringify(bank), new Date(createdAt).toISOString(), providerId);
+      }
+      await appendAudit(db, actor, 'gateway.reconciled', key, 'Saque Beehive',
+        prior ? { status: String(prior.status) } : null, { status: 'paid', amountCents: amount, feeCents: fee, date });
+      return { outcome: 'imported', feeCents: fee };
+    });
   }
 
   async refresh(id: string, input: unknown): Promise<GatewayWithdrawal> {

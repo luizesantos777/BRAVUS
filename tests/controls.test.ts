@@ -95,7 +95,8 @@ test('fechamento conta só aprovadas, preserva divisão histórica e separa lucr
   assert.equal(report.totals.commissionCents, 8716); assert.equal(report.totals.netCommissionCents, 7366);
   assert.equal(report.totals.paidPayoutCents, 2000); assert.equal(report.totals.paidPayoutNetCents, 1750);
   assert.equal(report.totals.withdrawalGatewayFeeCents, 500); assert.equal(report.totals.businessWithdrawalFeeCents, 250);
-  assert.equal(report.totals.businessProfitCents, 8467); assert.equal(report.totals.cashMovementCents, 14083);
+  assert.equal(report.totals.gatewayCostCents, 1600);
+  assert.equal(report.totals.businessProfitCents, 9434); assert.equal(report.totals.cashMovementCents, 15050);
   const filtered = await readFinancialReport(store, today, today, auth.id); assert.deepEqual(filtered.totals, report.totals);
   await assert.rejects(() => readFinancialReport(store, today, 'invalid'));
   await assert.rejects(() => readFinancialReport(store, today, today, 'unknown'));
@@ -106,11 +107,11 @@ test('fechamento usa o dia de Brasília para pagamentos e CSV protege fórmulas 
   const payout = { attendantId: 'a', status: 'paid', amountCents: 1000, withdrawalFeeCents: 250, gatewayFeeCents: 500, requestedAt: '2026-01-10T12:00:00Z', paidAt: '2026-01-11T01:59:00Z' } as AdminPayout;
   const input = { attendants: [{ id: 'a', name: '=HYPERLINK("bad")' }], sales: [sale], costs: [], payouts: [payout] };
   const report = financialReport(input, '2026-01-10', '2026-01-10');
-  assert.equal(report.totals.commissionCents, 2250); assert.equal(report.totals.businessProfitCents, 6500);
+  assert.equal(report.totals.commissionCents, 2250); assert.equal(report.totals.businessProfitCents, 6700);
   assert.equal(report.totals.paidPayoutNetCents, 750);
   assert.equal(financialReport(input, '2026-01-11', '2026-01-11').totals.paidPayoutCents, 0);
   const csv = financialCsv(report); assert.ok(csv.startsWith('\uFEFF')); assert.ok(csv.includes('"\'=HYPERLINK(""bad"")"'));
-  assert.ok(csv.includes('65,00')); assert.equal(csv.includes('ana@example.com'), false);
+  assert.ok(csv.includes('67,00')); assert.equal(csv.includes('ana@example.com'), false);
 });
 
 test('backup privado faz recuperação real e preserva vendas, comprovantes, tokens e chaves push', async t => {
@@ -245,4 +246,57 @@ test('relatórios, histórico e backups exigem administrador; cron exige segredo
   assert.equal((await call('/api/admin/audit?action=not-real', adminKey)).status, 400);
   const disabled = new BackupService(store, null); assert.equal((await disabled.status()).configured, false); await assert.rejects(() => disabled.run('daily'));
   assert.equal((await readFinancialReport(store, today, today) satisfies FinancialReport).totals.grossCents, 0);
+});
+
+test('histórico completo calcula 6% + R$ 2 em cada venda aprovada, sem limite de página ou alteração dos registros', () => {
+  const attendants = [{ id: 'a', name: 'Ana', accountKind: 'attendant' as const }, { id: 'p', name: 'Paulo', accountKind: 'partner' as const }];
+  const sales = Array.from({ length: 120 }, (_, i) => ({
+    attendantId: i % 2 ? 'p' : 'a', date: i < 60 ? '2022-01-01' : '2024-12-31',
+    amountCents: 10000, feeCents: 1400, gatewayCostCents: i % 3 ? 400 : null,
+    status: 'approved', commissionBps: 5000, commissionMode: 'net-share'
+  } as AdminSale));
+  sales.push({ ...sales[0], status: 'pending' }, { ...sales[1], status: 'rejected' });
+  const original = structuredClone(sales);
+  const report = financialReport({ attendants, sales, payouts: [], costs: [] }, '2022-01-01', '2024-12-31');
+  assert.equal(report.totals.gatewayCostCents, 120 * 800);
+  assert.equal(report.totals.gatewayFeeCents, 120 * 1400);
+  assert.deepEqual(report.attendants.map(row => row.gatewayCostCents), [48000, 48000]);
+  assert.deepEqual(sales, original);
+});
+
+test('saques pagos entram uma vez no fechamento geral por data de Brasília, sem reduzir repasses', async t => {
+  const { store, auth } = await fixture(t);
+  const day = '2025-01-10';
+  const add = (id: string, status: string, fee: number | null, time = '2025-01-11T02:59:00Z') =>
+    store.sql.prepare("INSERT INTO gateway_withdrawals (id,provider,amount_cents,fee_cents,bank_summary,destination_hash,created_at,status) VALUES (?,'beehive',10000,?,'{}','fixture',?,?)").run(id, fee, time, status);
+  for (const state of ['draft','sending','failed','unknown','pending']) await add(state, state, 999);
+  await add('tomorrow','paid',500,'2025-01-11T03:00:00Z');
+  await add('missing','paid',null);
+  for (let i = 0; i < 26; i++) await add(String(i),'paid',i === 0 ? 0 : 100);
+  const read = () => readFinancialReport(store, day, day);
+  assert.deepEqual((await read()).gatewayWithdrawals, { count: 27, amountCents: 270000, feeCents: 2500, missingFees: 1 });
+  await store.sql.prepare("UPDATE gateway_withdrawals SET status='paid',fee_cents=125 WHERE id='pending'").run();
+  const report = await read();
+  assert.equal(report.totals.businessProfitCents, -2625);
+  assert.equal(report.totals.cashMovementCents, -2625);
+  assert.equal(report.totals.netCommissionCents, 0);
+  assert.deepEqual((await read()).gatewayWithdrawals, report.gatewayWithdrawals);
+  assert.ok(financialCsv(report).includes(';28;2800,00;26,25;1'));
+  const filtered = await readFinancialReport(store,day,day,auth.id);
+  assert.equal(filtered.gatewayWithdrawals, undefined);
+  assert.equal(filtered.totals.businessProfitCents, 0);
+});
+
+test('extrato Beehive separa débitos, saques manuais e créditos e não transmite dados bancários', async () => {
+  const { readStatementRows, readSummary } = await import('../src/beehive-statement.ts');
+  const header = ['Valor Final', 'Operação', 'Descrição', 'ID Transferência', 'Data', 'CNPJ'];
+  const row = (amount: number, note: string) => [amount, 'Saldo manual', note, null, '10/01/2025 22:00', 'empresa-teste'];
+  const debit = row(-101.25, 'Transferencia em processamento #1234');
+  const extracted = readStatementRows([header, debit, debit, row(-5, 'Saque manual'), row(2, 'Verifique seus dados bancários'),
+    [5, 'Pagamento recebido'], [-1, 'Reserva financeira']]);
+  assert.deepEqual(extracted.days, { '2025-01-10': [1,10125,1,500,1,200] });
+  assert.deepEqual(extracted.transfers, [{ date:'2025-01-10', debitCents:10125, providerId:'1234' }]);
+  assert.deepEqual(readSummary(extracted.days).transfers, []);
+  assert.throws(() => readStatementRows([header, debit, row(-50, 'Transferência em processamento #1234')]));
+  assert.throws(() => readSummary({ days: extracted.days, transfers: [] }));
 });

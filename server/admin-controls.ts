@@ -14,7 +14,11 @@ export async function readFinancialReport(store: PortalStore, start: string, end
     const costs = await db.prepare('SELECT attendant_id AS attendantId, date, ads_cents AS adsCents, withdrawal_fee_cents AS withdrawalFeeCents FROM costs WHERE date BETWEEN ? AND ? AND (? = \'\' OR attendant_id = ?)').all(start, end, attendantId, attendantId) as unknown as AdminCost[];
     const payouts = await db.prepare("SELECT attendant_id AS attendantId, status, amount_cents AS amountCents, withdrawal_fee_cents AS withdrawalFeeCents, gateway_fee_cents AS gatewayFeeCents, paid_at AS paidAt, requested_at AS requestedAt FROM payouts WHERE status = 'paid' AND (? = '' OR attendant_id = ?)").all(attendantId, attendantId) as unknown as AdminPayout[];
     const partnerAds = await db.prepare("SELECT attendant_id AS attendantId, date, partner_ads_cents AS adsCents FROM costs WHERE partner_ads_cents > 0 AND date BETWEEN ? AND ? AND (? = '' OR attendant_id = ?)").all(start, end, attendantId, attendantId) as unknown as (PartnerAdsCost & { attendantId: string })[];
-    return financialReport({ attendants, sales, costs, payouts, partnerAds }, start, end, attendantId);
+    // Company transfers have no attendant. Use the full ledger, not the 25-row UI history.
+    const gatewayWithdrawals = attendantId ? [] : await db.prepare(
+      "SELECT created_at AS createdAt, amount_cents AS amountCents, fee_cents AS feeCents FROM gateway_withdrawals WHERE status = 'paid'"
+    ).all() as unknown as { createdAt: string; amountCents: number; feeCents: number | null }[];
+    return financialReport({ attendants, sales, costs, payouts, partnerAds, gatewayWithdrawals }, start, end, attendantId);
   }, 'read');
 }
 

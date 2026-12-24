@@ -496,18 +496,17 @@ function partnerGatewayCost(amountCents, profile) {
   const variable = rounding === "up" ? Math.floor((amountCents * basisPoints + 9999) / 1e4) : Math.floor((amountCents * basisPoints + 5e3) / 1e4);
   return variable + fixedCents;
 }
-function recordedPartnerGatewayCost(sale) {
-  if (sale.gatewayCostCents == null) return partnerGatewayCost(sale.amountCents);
-  if (!Number.isSafeInteger(sale.gatewayCostCents) || sale.gatewayCostCents < 0) throw new Error("Custo do gateway inv\xE1lido.");
-  return sale.gatewayCostCents;
+var reportCost = { basisPoints: 600, fixedCents: 200, rounding: "nearest" };
+function reportingGatewayCost(amountCents) {
+  return partnerGatewayCost(amountCents, reportCost);
 }
-function calculatePartnerBusiness(sales, period, today, profile) {
+function calculatePartnerBusiness(sales, period, today) {
   const result = { saleCount: 0, partnerFeeCents: 0, gatewayCostCents: 0, profitCents: 0 };
   for (const sale of sales) {
     if (sale.status && sale.status !== "approved" || !inPeriod(sale.date, period, today)) continue;
     result.saleCount++;
     result.partnerFeeCents += sale.feeCents;
-    result.gatewayCostCents += sale.gatewayCostCents == null ? partnerGatewayCost(sale.amountCents, profile) : recordedPartnerGatewayCost(sale);
+    result.gatewayCostCents += reportingGatewayCost(sale.amountCents);
   }
   result.profitCents = result.partnerFeeCents - result.gatewayCostCents;
   return result;
@@ -1040,7 +1039,7 @@ var PortalStore = class _PortalStore {
         const records = ownSales.get(String(row.id)) ?? [];
         const finance = calculateFinance(records, ownCosts.get(String(row.id)) ?? [], ownPayouts.get(String(row.id)) ?? [], "all", today, row.accountKind);
         const historicalTariffCheck = row.accountKind === "partner" && String(row.name).trim().toLowerCase() === "thays" ? records.filter((s) => s.status === "approved").reduce((r, s) => ({ count: r.count + 1, grossCents: r.grossCents + s.amountCents, actualFeeCents: r.actualFeeCents + s.feeCents, expectedFeeCents: r.expectedFeeCents + Math.floor((s.amountCents * (s.date >= "2026-12-13" ? 2e3 : 1500) + 5e3) / 1e4) + 300 }), { count: 0, grossCents: 0, actualFeeCents: 0, expectedFeeCents: 0 }) : void 0;
-        return { ...row, ...historicalTariffCheck ? { historicalTariffCheck } : {}, checkoutDomain: row.checkoutDomain ?? defaultCheckoutDomain(row.accountKind), gatewayProvider: row.gatewayProvider === null || isGatewayProviderId(row.gatewayProvider) ? row.gatewayProvider : null, partnerFeeRules: JSON.parse(String(row.partnerFeeRules)), active: row.active === 1, canDelete: row.canDelete === 1, salesCount: records.length, grossCents: records.reduce((sum, sale) => sum + sale.amountCents, 0), finance, ...row.accountKind === "partner" ? { marketing: calculateMarketing(finance, ownPartnerAds.get(String(row.id)) ?? [], "all", today), business: calculatePartnerBusiness(records, "all", today, this.gatewayConfig?.active.cost) } : {} };
+        return { ...row, ...historicalTariffCheck ? { historicalTariffCheck } : {}, checkoutDomain: row.checkoutDomain ?? defaultCheckoutDomain(row.accountKind), gatewayProvider: row.gatewayProvider === null || isGatewayProviderId(row.gatewayProvider) ? row.gatewayProvider : null, partnerFeeRules: JSON.parse(String(row.partnerFeeRules)), active: row.active === 1, canDelete: row.canDelete === 1, salesCount: records.length, grossCents: records.reduce((sum, sale) => sum + sale.amountCents, 0), finance, ...row.accountKind === "partner" ? { marketing: calculateMarketing(finance, ownPartnerAds.get(String(row.id)) ?? [], "all", today), business: calculatePartnerBusiness(records, "all", today) } : {} };
       });
       return { attendants, payouts, checkouts: await new _PortalStore(db, this.gatewayConfig, this.gatewaySyncView).checkouts(), costs: costs.slice(0, 100), pendingSalesCount: sales.filter((sale) => sale.status === "pending").length, todayAdsCents: costs.filter((cost2) => cost2.date === today).reduce((sum, cost2) => sum + cost2.adsCents, 0), ...this.gatewaySyncView ? { gatewaySync: this.gatewaySyncView } : {}, ...this.gatewayConfig ? { gatewayProviders: this.gatewayConfig.providers.map(({ id, configured, excluded, pausedUntil }) => ({ id, configured, excluded, pausedUntil })) } : {} };
     }, "read");
@@ -2301,7 +2300,7 @@ function financialReport(input, start, end, attendantId = "") {
     row.count++;
     row.grossCents += sale.amountCents;
     row.gatewayFeeCents += sale.feeCents;
-    row.gatewayCostCents += row.accountKind === "partner" ? recordedPartnerGatewayCost(sale) : sale.feeCents;
+    row.gatewayCostCents += reportingGatewayCost(sale.amountCents);
     row.commissionCents += saleEarnings(sale);
   }
   for (const cost2 of input.costs) {
@@ -2336,12 +2335,36 @@ function financialReport(input, start, end, attendantId = "") {
     }
     for (const key of Object.keys(totals)) totals[key] += row[key];
   }
-  return { start, end, generatedAt: (/* @__PURE__ */ new Date()).toISOString(), totals, marketing: calculateMarketingSummary(partnerEarnings, partnerChargedAds, partnerOwnAds), attendants: [...rows2.values()].sort((a, b) => a.attendantName.localeCompare(b.attendantName, "pt-BR")) };
+  const gatewayWithdrawals = attendantId ? void 0 : { count: 0, amountCents: 0, feeCents: 0, missingFees: 0 };
+  if (gatewayWithdrawals) {
+    for (const transfer of input.gatewayWithdrawals ?? []) {
+      if (!inside(businessToday(new Date(transfer.createdAt)))) continue;
+      gatewayWithdrawals.count++;
+      gatewayWithdrawals.amountCents += Number(transfer.amountCents);
+      if (transfer.feeCents == null) gatewayWithdrawals.missingFees++;
+      else gatewayWithdrawals.feeCents += Number(transfer.feeCents);
+    }
+    totals.businessProfitCents -= gatewayWithdrawals.feeCents;
+    totals.cashMovementCents -= gatewayWithdrawals.feeCents;
+  }
+  return { start, end, gatewayWithdrawals, generatedAt: (/* @__PURE__ */ new Date()).toISOString(), totals, marketing: calculateMarketingSummary(partnerEarnings, partnerChargedAds, partnerOwnAds), attendants: [...rows2.values()].sort((a, b) => a.attendantName.localeCompare(b.attendantName, "pt-BR")) };
 }
 function financialCsv(report) {
   const text = (value) => '"' + (/^[\s]*[=+\-@]/.test(value) ? "'" + value : value).replaceAll('"', '""') + '"';
-  const headings = ["Atendente", "In\xEDcio", "Fim", "Vendas aprovadas", "Faturamento", "Taxas de venda", "Comiss\xE3o ap\xF3s taxas de venda", "ADS", "Ajustes", "Parte do atendente no saque", "Valor gerado para repasse", "Repasses brutos pagos", "PIX l\xEDquido pago", "Taxa total de saque", "Parte BRAVUS no saque", "Lucro BRAVUS", "Movimenta\xE7\xE3o de caixa", "ADS pr\xF3prios do parceiro (controle)", "ADS totais do parceiro (controle)", "Lucro do parceiro ap\xF3s ADS", "ROI do parceiro (%)", "Custo real do gateway"];
-  const row = (name, values, marketing) => [text(name), report.start, report.end, values.count, ...["grossCents", "gatewayFeeCents", "commissionCents", "adsCents", "adjustmentsCents", "attendantWithdrawalFeeCents", "netCommissionCents", "paidPayoutCents", "paidPayoutNetCents", "withdrawalGatewayFeeCents", "businessWithdrawalFeeCents", "businessProfitCents", "cashMovementCents"].map((key) => (values[key] / 100).toFixed(2).replace(".", ",")), ...["ownAdsCents", "totalAdsCents", "profitCents"].map((key) => marketing ? (marketing[key] / 100).toFixed(2).replace(".", ",") : ""), marketing?.roiPercent == null ? "" : marketing.roiPercent.toFixed(2).replace(".", ","), ((values.gatewayCostCents ?? values.gatewayFeeCents) / 100).toFixed(2).replace(".", ",")].join(";");
+  const headings = ["Atendente", "In\xEDcio", "Fim", "Vendas aprovadas", "Faturamento", "Taxas de venda", "Comiss\xE3o ap\xF3s taxas de venda", "ADS", "Ajustes", "Parte do atendente no saque", "Valor gerado para repasse", "Repasses brutos pagos", "PIX l\xEDquido pago", "Taxa total de saque", "Parte BRAVUS no saque", "Lucro BRAVUS", "Movimenta\xE7\xE3o de caixa", "ADS pr\xF3prios do parceiro (controle)", "ADS totais do parceiro (controle)", "Lucro do parceiro ap\xF3s ADS", "ROI do parceiro (%)", "Custo real do gateway", "Saques pagos do gateway", "Valor transferido", "Tarifas de saque do gateway", "Saques sem tarifa informada"];
+  const withdrawals = report.gatewayWithdrawals;
+  const decimal = (cents2) => (cents2 / 100).toFixed(2).replace(".", ",");
+  const row = (name, values, marketing) => [
+    text(name),
+    report.start,
+    report.end,
+    values.count,
+    ...["grossCents", "gatewayFeeCents", "commissionCents", "adsCents", "adjustmentsCents", "attendantWithdrawalFeeCents", "netCommissionCents", "paidPayoutCents", "paidPayoutNetCents", "withdrawalGatewayFeeCents", "businessWithdrawalFeeCents", "businessProfitCents", "cashMovementCents"].map((key) => (values[key] / 100).toFixed(2).replace(".", ",")),
+    ...["ownAdsCents", "totalAdsCents", "profitCents"].map((key) => marketing ? (marketing[key] / 100).toFixed(2).replace(".", ",") : ""),
+    marketing?.roiPercent == null ? "" : marketing.roiPercent.toFixed(2).replace(".", ","),
+    decimal(values.gatewayCostCents ?? values.gatewayFeeCents),
+    ...values === report.totals && withdrawals ? [withdrawals.count, decimal(withdrawals.amountCents), decimal(withdrawals.feeCents), withdrawals.missingFees] : ["", "", "", ""]
+  ].join(";");
   return "\uFEFF" + [headings.map(text).join(";"), ...report.attendants.map((a) => row(a.attendantName, a, a.marketing)), row("TOTAL", report.totals, report.marketing)].join("\r\n") + "\r\n";
 }
 function referralPayoutsCsv(payouts) {
@@ -2367,7 +2390,10 @@ async function readFinancialReport(store, start, end, attendantId = "") {
     const costs = await db.prepare("SELECT attendant_id AS attendantId, date, ads_cents AS adsCents, withdrawal_fee_cents AS withdrawalFeeCents FROM costs WHERE date BETWEEN ? AND ? AND (? = '' OR attendant_id = ?)").all(start, end, attendantId, attendantId);
     const payouts = await db.prepare("SELECT attendant_id AS attendantId, status, amount_cents AS amountCents, withdrawal_fee_cents AS withdrawalFeeCents, gateway_fee_cents AS gatewayFeeCents, paid_at AS paidAt, requested_at AS requestedAt FROM payouts WHERE status = 'paid' AND (? = '' OR attendant_id = ?)").all(attendantId, attendantId);
     const partnerAds = await db.prepare("SELECT attendant_id AS attendantId, date, partner_ads_cents AS adsCents FROM costs WHERE partner_ads_cents > 0 AND date BETWEEN ? AND ? AND (? = '' OR attendant_id = ?)").all(start, end, attendantId, attendantId);
-    return financialReport({ attendants, sales, costs, payouts, partnerAds }, start, end, attendantId);
+    const gatewayWithdrawals = attendantId ? [] : await db.prepare(
+      "SELECT created_at AS createdAt, amount_cents AS amountCents, fee_cents AS feeCents FROM gateway_withdrawals WHERE status = 'paid'"
+    ).all();
+    return financialReport({ attendants, sales, costs, payouts, partnerAds, gatewayWithdrawals }, start, end, attendantId);
   }, "read");
 }
 async function readAudit(store, parameters) {

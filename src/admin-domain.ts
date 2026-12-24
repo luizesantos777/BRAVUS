@@ -1,4 +1,4 @@
-import { recordedPartnerGatewayCost } from './partner-business.ts';
+import { reportingGatewayCost } from './partner-business.ts';
 import { businessToday, calculateMarketingSummary, payoutNet, saleEarnings, validDate } from './domain.ts';
 import type { AdminAttendant, AdminCost, AdminPayout, AdminSale, AccountKind, MarketingSummary, PartnerAdsCost } from './domain.ts';
 import type { ReferralPayoutState, ReferralPayoutView } from './referral-domain.ts';
@@ -47,14 +47,17 @@ export interface FinancialTotals {
   businessProfitCents: number; cashMovementCents: number;
 }
 export interface FinancialRow extends FinancialTotals { attendantId: string; attendantName: string; accountKind?: AccountKind; marketing?: MarketingSummary }
-export interface FinancialReport { start: string; end: string; generatedAt: string; totals: FinancialTotals; attendants: FinancialRow[]; marketing?: MarketingSummary }
+type GatewayTransfer = { createdAt: string; amountCents: number; feeCents: number | null };
+export interface FinancialReport {
+  gatewayWithdrawals?: { count: number; amountCents: number; feeCents: number; missingFees: number };
+  start: string; end: string; generatedAt: string; totals: FinancialTotals; attendants: FinancialRow[]; marketing?: MarketingSummary }
 export interface BackupRecord { id: string; kind: 'daily' | 'manual'; status: 'running' | 'verified' | 'failed'; startedAt: string; verifiedAt: string | null; sizeBytes: number; error: string }
 export interface BackupStatus { configured: boolean; destination: 'private-blob' | 'private-folder' | 'unconfigured'; scheduled: boolean; automatic: string; retentionDays: number; records: BackupRecord[] }
 
 export function validateDateRange(start: string, end: string) {
   if (!validDate(start) || !validDate(end) || start > end || end > businessToday()) throw new Error('Informe um período válido, com início até o fim e sem datas futuras.');
 }
-export function financialReport(input: { attendants: Pick<AdminAttendant, 'id' | 'name' | 'accountKind'>[]; sales: AdminSale[]; costs: AdminCost[]; payouts: AdminPayout[]; partnerAds?: (PartnerAdsCost & { attendantId: string })[] }, start: string, end: string, attendantId = ''): FinancialReport {
+export function financialReport(input: { gatewayWithdrawals?: GatewayTransfer[]; attendants: Pick<AdminAttendant, 'id' | 'name' | 'accountKind'>[]; sales: AdminSale[]; costs: AdminCost[]; payouts: AdminPayout[]; partnerAds?: (PartnerAdsCost & { attendantId: string })[] }, start: string, end: string, attendantId = ''): FinancialReport {
   validateDateRange(start, end);
   const inside = (date: string) => date >= start && date <= end;
   const empty = (): FinancialTotals => ({ count: 0, pendingCount: 0, rejectedCount: 0, grossCents: 0, gatewayFeeCents: 0, gatewayCostCents: 0, commissionCents: 0, adsCents: 0, adjustmentsCents: 0, netCommissionCents: 0, paidPayoutCents: 0, paidPayoutNetCents: 0, withdrawalGatewayFeeCents: 0, attendantWithdrawalFeeCents: 0, businessWithdrawalFeeCents: 0, businessProfitCents: 0, cashMovementCents: 0 });
@@ -63,7 +66,7 @@ export function financialReport(input: { attendants: Pick<AdminAttendant, 'id' |
     const row = rows.get(sale.attendantId); if (!row || !inside(sale.date)) continue;
     if (sale.status === 'pending') { row.pendingCount++; continue; }
     if (sale.status === 'rejected') { row.rejectedCount++; continue; }
-    row.count++; row.grossCents += sale.amountCents; row.gatewayFeeCents += sale.feeCents; row.gatewayCostCents += row.accountKind === 'partner' ? recordedPartnerGatewayCost(sale) : sale.feeCents; row.commissionCents += saleEarnings(sale);
+    row.count++; row.grossCents += sale.amountCents; row.gatewayFeeCents += sale.feeCents; row.gatewayCostCents += reportingGatewayCost(sale.amountCents); row.commissionCents += saleEarnings(sale);
   }
   for (const cost of input.costs) {
     const row = rows.get(cost.attendantId); if (!row || !inside(cost.date)) continue;
@@ -93,13 +96,30 @@ export function financialReport(input: { attendants: Pick<AdminAttendant, 'id' |
     }
     for (const key of Object.keys(totals) as (keyof FinancialTotals)[]) totals[key] += row[key];
   }
-  return { start, end, generatedAt: new Date().toISOString(), totals, marketing: calculateMarketingSummary(partnerEarnings, partnerChargedAds, partnerOwnAds), attendants: [...rows.values()].sort((a, b) => a.attendantName.localeCompare(b.attendantName, 'pt-BR')) };
+  const gatewayWithdrawals = attendantId ? undefined : { count: 0, amountCents: 0, feeCents: 0, missingFees: 0 };
+  if (gatewayWithdrawals) {
+    for (const transfer of input.gatewayWithdrawals ?? []) {
+      if (!inside(businessToday(new Date(transfer.createdAt)))) continue;
+      gatewayWithdrawals.count++;
+      gatewayWithdrawals.amountCents += Number(transfer.amountCents);
+      if (transfer.feeCents == null) gatewayWithdrawals.missingFees++;
+      else gatewayWithdrawals.feeCents += Number(transfer.feeCents);
+    }
+    totals.businessProfitCents -= gatewayWithdrawals.feeCents;
+    totals.cashMovementCents -= gatewayWithdrawals.feeCents;
+  }
+  return { start, end, gatewayWithdrawals, generatedAt: new Date().toISOString(), totals, marketing: calculateMarketingSummary(partnerEarnings, partnerChargedAds, partnerOwnAds), attendants: [...rows.values()].sort((a, b) => a.attendantName.localeCompare(b.attendantName, 'pt-BR')) };
 }
 
 export function financialCsv(report: FinancialReport): string {
   const text = (value: string) => '"' + (/^[\s]*[=+\-@]/.test(value) ? "'" + value : value).replaceAll('"', '""') + '"';
-  const headings = ['Atendente', 'Início', 'Fim', 'Vendas aprovadas', 'Faturamento', 'Taxas de venda', 'Comissão após taxas de venda', 'ADS', 'Ajustes', 'Parte do atendente no saque', 'Valor gerado para repasse', 'Repasses brutos pagos', 'PIX líquido pago', 'Taxa total de saque', 'Parte BRAVUS no saque', 'Lucro BRAVUS', 'Movimentação de caixa', 'ADS próprios do parceiro (controle)', 'ADS totais do parceiro (controle)', 'Lucro do parceiro após ADS', 'ROI do parceiro (%)', 'Custo real do gateway'];
-  const row = (name: string, values: FinancialTotals, marketing?: MarketingSummary) => [text(name), report.start, report.end, values.count, ...(['grossCents', 'gatewayFeeCents', 'commissionCents', 'adsCents', 'adjustmentsCents', 'attendantWithdrawalFeeCents', 'netCommissionCents', 'paidPayoutCents', 'paidPayoutNetCents', 'withdrawalGatewayFeeCents', 'businessWithdrawalFeeCents', 'businessProfitCents', 'cashMovementCents'] as const).map(key => (values[key] / 100).toFixed(2).replace('.', ',')), ...(['ownAdsCents', 'totalAdsCents', 'profitCents'] as const).map(key => marketing ? (marketing[key] / 100).toFixed(2).replace('.', ',') : ''), marketing?.roiPercent == null ? '' : marketing.roiPercent.toFixed(2).replace('.', ','), ((values.gatewayCostCents ?? values.gatewayFeeCents) / 100).toFixed(2).replace('.', ',')].join(';');
+  const headings = ['Atendente', 'Início', 'Fim', 'Vendas aprovadas', 'Faturamento', 'Taxas de venda', 'Comissão após taxas de venda', 'ADS', 'Ajustes', 'Parte do atendente no saque', 'Valor gerado para repasse', 'Repasses brutos pagos', 'PIX líquido pago', 'Taxa total de saque', 'Parte BRAVUS no saque', 'Lucro BRAVUS', 'Movimentação de caixa', 'ADS próprios do parceiro (controle)', 'ADS totais do parceiro (controle)', 'Lucro do parceiro após ADS', 'ROI do parceiro (%)', 'Custo real do gateway', 'Saques pagos do gateway', 'Valor transferido', 'Tarifas de saque do gateway', 'Saques sem tarifa informada'];
+  const withdrawals = report.gatewayWithdrawals;
+  const decimal = (cents: number) => (cents / 100).toFixed(2).replace('.', ',');
+  const row = (name: string, values: FinancialTotals, marketing?: MarketingSummary) => [text(name), report.start, report.end, values.count, ...(['grossCents', 'gatewayFeeCents', 'commissionCents', 'adsCents', 'adjustmentsCents', 'attendantWithdrawalFeeCents', 'netCommissionCents', 'paidPayoutCents', 'paidPayoutNetCents', 'withdrawalGatewayFeeCents', 'businessWithdrawalFeeCents', 'businessProfitCents', 'cashMovementCents'] as const).map(key => (values[key] / 100).toFixed(2).replace('.', ',')), ...(['ownAdsCents', 'totalAdsCents', 'profitCents'] as const).map(key => marketing ? (marketing[key] / 100).toFixed(2).replace('.', ',') : ''), marketing?.roiPercent == null ? '' : marketing.roiPercent.toFixed(2).replace('.', ','), decimal(values.gatewayCostCents ?? values.gatewayFeeCents),
+    ...(values === report.totals && withdrawals
+      ? [withdrawals.count, decimal(withdrawals.amountCents), decimal(withdrawals.feeCents), withdrawals.missingFees]
+      : ['', '', '', ''])].join(';');
   return '\uFEFF' + [headings.map(text).join(';'), ...report.attendants.map(a => row(a.attendantName, a, a.marketing)), row('TOTAL', report.totals, report.marketing)].join('\r\n') + '\r\n';
 }
 

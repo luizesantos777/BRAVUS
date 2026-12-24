@@ -147,10 +147,11 @@ export function AdminGatewayWithdrawals({ client }: { client: AdminClient }) {
         </div>}
         <h3>Últimos saques</h3>
         {data.history.length ? <div className="table-scroll"><table>
-          <thead><tr><th>Data</th><th>Gateway</th><th>Valor</th><th>Taxa</th><th>Destino</th><th>Status e protocolo</th></tr></thead>
+          <thead><tr><th>Data</th><th>Gateway</th><th>Valor</th><th>Taxa</th><th>Débito confirmado</th><th>Destino</th><th>Status e protocolo</th></tr></thead>
           <tbody>{data.history.map(item => <tr key={item.id}>
             <td>{dateTime.format(new Date(item.createdAt))}</td><td>{providers[item.provider]}</td>
             <td>{money(item.amountCents)}</td><td>{item.feeCents === null ? '—' : money(item.feeCents)}</td>
+            <td>{item.status === 'paid' && item.feeCents !== null ? money(item.amountCents + item.feeCents) : '—'}</td>
             <td>{item.bank.label}<small>{item.bank.holder}</small></td>
             <td>{statuses[item.status]}{item.providerId && <small>{item.providerId}</small>}
               {item.status === 'pending' && <button className="button secondary" type="button" disabled={withdrawalBusy} onClick={() => refresh(item)}>Consultar status</button>}

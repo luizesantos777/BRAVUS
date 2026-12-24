@@ -26,14 +26,19 @@ export function recordedPartnerGatewayCost(sale: Pick<AdminSale, 'amountCents' |
   if (!Number.isSafeInteger(sale.gatewayCostCents) || sale.gatewayCostCents < 0) throw new Error('Custo do gateway inválido.');
   return sale.gatewayCostCents;
 }
-export function partnerGatewayCostLabel() { return 'Custo registrado por venda conforme a gateway'; }
-export function calculatePartnerBusiness(sales: CostedSale[], period: Period, today: string, profile?: GatewayCostProfile | null): PartnerBusinessSummary {
+// Reporting policy applies to all providers and periods. Keep checkout snapshots intact.
+const reportCost: GatewayCostProfile = { basisPoints: 600, fixedCents: 200, rounding: 'nearest' };
+export function reportingGatewayCost(amountCents: number) {
+  return partnerGatewayCost(amountCents, reportCost);
+}
+export function partnerGatewayCostLabel() { return '6% + R$ 2,00 por transação'; }
+export function calculatePartnerBusiness(sales: CostedSale[], period: Period, today: string): PartnerBusinessSummary {
   const result: PartnerBusinessSummary = { saleCount: 0, partnerFeeCents: 0, gatewayCostCents: 0, profitCents: 0 };
   for (const sale of sales) {
     if ((sale.status && sale.status !== 'approved') || !inPeriod(sale.date, period, today)) continue;
     result.saleCount++;
     result.partnerFeeCents += sale.feeCents;
-    result.gatewayCostCents += sale.gatewayCostCents == null ? partnerGatewayCost(sale.amountCents, profile) : recordedPartnerGatewayCost(sale);
+    result.gatewayCostCents += reportingGatewayCost(sale.amountCents);
   }
   result.profitCents = result.partnerFeeCents - result.gatewayCostCents;
   return result;

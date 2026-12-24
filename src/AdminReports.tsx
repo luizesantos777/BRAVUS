@@ -1,3 +1,4 @@
+import WithdrawalStatement from './WithdrawalStatement.tsx';
 import { partnerGatewayCostLabel } from './partner-business.ts';
 import PartnerAdsNotice from './PartnerAdsNotice.tsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -42,6 +43,7 @@ export default function AdminReports({ client, attendants, refreshKey }: { clien
       <div className="financial-metrics">{metrics.map(([label, amount]) => <div key={label} className={label === 'Lucro Lucro Certo Pay' ? 'profit' : ''}><span>{label}</span><strong>{money(amount)}</strong></div>)}</div>
       {partners && report.marketing && <div className="financial-metrics partner-report-metrics" aria-label="Resultado dos parceiros no período"><div><span>ADS próprios dos parceiros</span><strong>{money(report.marketing.ownAdsCents)}</strong></div><div className="profit"><span>Lucro dos parceiros após ADS</span><strong>{money(report.marketing.profitCents)}</strong></div><div><span>ROI dos parceiros</span><strong>{report.marketing.roiPercent == null ? '—' : new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 2 }).format(report.marketing.roiPercent) + '%'}</strong></div></div>}
       {withdrawals ? <>
+        <WithdrawalStatement start={report.start} end={report.end} />
         <div className="financial-metrics">
           <div><span>Saques pagos ({withdrawals.count})</span><strong>{money(withdrawals.amountCents)}</strong></div>
           <div><span>Tarifas de saque do gateway</span><strong>{money(withdrawals.feeCents)}</strong></div>

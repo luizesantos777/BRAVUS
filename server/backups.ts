@@ -11,7 +11,8 @@ import type { SqlDatabase, SqlValue } from './database.ts';
 
 const compress = promisify(gzip), decompress = promisify(gunzip);
 const MAX_BYTES = 128 * 1024 * 1024;
-const TABLES = ['attendants', 'checkouts', 'schema_migrations', 'batches', 'receipts', 'sales', 'costs', 'payouts', 'gateway_withdrawals', 'push_subscriptions', 'admin_push_subscriptions', 'push_server_keys', 'backup_runs', 'audit_events'] as const;
+const TABLES = ['attendants', 'partner_team_members', 'checkouts', 'schema_migrations', 'batches', 'receipts', 'sales', 'costs', 'payouts', 'gateway_withdrawals', 'push_subscriptions', 'admin_push_subscriptions', 'push_server_keys', 'backup_runs', 'audit_events'] as const;
+const TABLES_ADDED_AFTER_FIRST_BACKUP = new Set<string>(['gateway_withdrawals', 'partner_team_members']);
 type EncodedValue = string | number | null | { binary: string };
 interface Archive { format: 'bravus-backup'; version: 1; createdAt: string; backupId?: string; tables: { name: string; columns: string[]; rows: EncodedValue[][] }[] }
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -47,7 +48,7 @@ async function decodeArchive(bytes: Buffer): Promise<Archive> {
   if (archive.format !== 'bravus-backup' || archive.version !== 1 || !Array.isArray(archive.tables)) throw new Error('Invalid backup format');
   const names = new Set(archive.tables.map(table => table.name));
   const knownNames = new Set<string>(TABLES);
-  if (names.size !== archive.tables.length || [...names].some(name => !knownNames.has(name)) || TABLES.some(name => name !== 'gateway_withdrawals' && !names.has(name))) throw new Error('Invalid backup format');
+  if (names.size !== archive.tables.length || [...names].some(name => !knownNames.has(name)) || TABLES.some(name => !TABLES_ADDED_AFTER_FIRST_BACKUP.has(name) && !names.has(name))) throw new Error('Invalid backup format');
   return archive;
 }
 async function importArchive(db: SqlDatabase, archive: Archive) {

@@ -694,7 +694,10 @@ function referralRuleFromRow(row) {
     createdAt: String(row.created_at)
   };
 }
-var accountHistorySql = ["sales", "costs", "payouts", "batches", "receipts"].map((table) => `EXISTS (SELECT 1 FROM ${table} WHERE attendant_id = a.id)`).join(" OR ");
+var accountHistorySql = [
+  ...["sales", "costs", "payouts", "batches", "receipts"].map((table) => `EXISTS (SELECT 1 FROM ${table} WHERE attendant_id = a.id)`),
+  "EXISTS (SELECT 1 FROM partner_team_members WHERE partner_id = a.id)"
+].join(" OR ");
 var referralHistorySql = `(EXISTS (SELECT 1 FROM referral_invites WHERE referrer_id = a.id) OR EXISTS (SELECT 1 FROM referrals WHERE referrer_id = a.id OR invitee_id = a.id) OR EXISTS (SELECT 1 FROM referral_applications WHERE account_id = a.id))`;
 var approvalNote = "Pagamento confirmado automaticamente pelo checkout.";
 var tokenHash = (token) => createHash("sha256").update(token).digest("hex");
@@ -803,6 +806,14 @@ var PortalStore = class _PortalStore {
       if (!profileColumns.has("checkout_domain")) await store.sql.exec("ALTER TABLE attendants ADD COLUMN checkout_domain TEXT CHECK(checkout_domain IS NULL OR checkout_domain IN ('bravus','biotwo','raizbruta'))");
       if (!profileColumns.has("gateway_provider_extension")) await store.sql.exec("ALTER TABLE attendants ADD COLUMN gateway_provider_extension TEXT CHECK(gateway_provider_extension IS NULL OR gateway_provider_extension = 'horizon')");
       if (!profileColumns.has("gateway_provider")) await store.sql.exec("ALTER TABLE attendants ADD COLUMN gateway_provider TEXT CHECK(gateway_provider IS NULL OR gateway_provider IN ('gestao','poseidon','beehive'))");
+      await store.sql.exec(`CREATE TABLE IF NOT EXISTS partner_team_members (
+        attendant_id TEXT PRIMARY KEY NOT NULL REFERENCES attendants(id) ON DELETE CASCADE,
+        partner_id TEXT NOT NULL REFERENCES attendants(id),
+        request_key TEXT NOT NULL,
+        registered_name TEXT NOT NULL,
+        CHECK (attendant_id <> partner_id),
+        UNIQUE (partner_id, request_key)
+      );`);
       await store.sql.exec("CREATE TABLE IF NOT EXISTS push_subscriptions (endpoint_hash TEXT PRIMARY KEY, attendant_id TEXT NOT NULL REFERENCES attendants(id), subscription TEXT NOT NULL)");
       await store.sql.exec("CREATE TABLE IF NOT EXISTS admin_push_subscriptions (endpoint_hash TEXT PRIMARY KEY, admin_scope TEXT NOT NULL, subscription TEXT NOT NULL)");
       await store.sql.exec(`CREATE TABLE IF NOT EXISTS referral_invites (
@@ -1171,7 +1182,7 @@ var PortalStore = class _PortalStore {
       const before = await store.sql.prepare(`SELECT name, active, account_kind, (((${accountHistorySql}) OR ${referralHistorySql})) AS hasHistory FROM attendants a WHERE id = ?`).get(id);
       if (!before) throw new PortalError(404, "Cadastro n\xE3o encontrado.");
       if (before.active !== 0) throw new PortalError(409, "Revogue o acesso antes de excluir o cadastro.");
-      if (before.hasHistory) throw new PortalError(409, "Este cadastro possui vendas, custos, repasses, comprovantes ou indica\xE7\xF5es. A exclus\xE3o n\xE3o \xE9 permitida para preservar o hist\xF3rico.");
+      if (before.hasHistory) throw new PortalError(409, "Este cadastro possui vendas, custos, repasses, comprovantes, indica\xE7\xF5es ou atendentes vinculados. A exclus\xE3o n\xE3o \xE9 permitida para preservar o hist\xF3rico.");
       await store.sql.prepare("DELETE FROM push_subscriptions WHERE attendant_id = ?").run(id);
       await store.sql.prepare("DELETE FROM attendants WHERE id = ? AND active = 0").run(id);
       await store.sql.prepare("DELETE FROM checkouts WHERE id = ? AND NOT EXISTS (SELECT 1 FROM sales WHERE checkout_id = checkouts.id)").run(exclusiveCheckoutId(id));
@@ -1327,6 +1338,37 @@ var PortalStore = class _PortalStore {
   }
   async createPartner(name, providedToken, actor = systemActor) {
     return this.createAttendant(name, 1e4, providedToken, actor, "partner");
+  }
+  async teamPartner(auth) {
+    const row = await this.sql.prepare("SELECT name FROM attendants WHERE id = ? AND active = 1 AND account_kind = 'partner'").get(auth.id);
+    if (!row) throw new PortalError(403, "A gest\xE3o da equipe \xE9 exclusiva de parceiros ativos.");
+    return { id: auth.id, name: String(row.name) };
+  }
+  async partnerTeam(auth) {
+    const partner = await this.teamPartner(auth);
+    const rows2 = await this.sql.prepare(`SELECT a.id, a.name, a.active FROM partner_team_members m
+      JOIN attendants a ON a.id = m.attendant_id WHERE m.partner_id = ?
+      ORDER BY a.created_at DESC, a.id`).all(partner.id);
+    return rows2.map((row) => ({ id: String(row.id), name: String(row.name), active: row.active === 1 }));
+  }
+  async createPartnerTeamMember(auth, input, requestKey) {
+    const data = this.adminFields(input);
+    const name = typeof data.name === "string" ? data.name.trim() : "";
+    if (!name || name.length > 120) invalid("Informe o nome do atendente com at\xE9 120 caracteres.");
+    if (!/^[A-Za-z0-9_-]{12,100}$/.test(requestKey)) invalid("Identificador de cadastro inv\xE1lido. Atualize a p\xE1gina e tente novamente.");
+    return this.withTransaction(async (store) => {
+      const partner = await store.teamPartner(auth);
+      const previous = await store.sql.prepare(`SELECT m.registered_name, a.id, a.name, a.active FROM partner_team_members m
+        JOIN attendants a ON a.id = m.attendant_id WHERE m.partner_id = ? AND m.request_key = ?`).get(partner.id, requestKey);
+      if (previous) {
+        if (previous.registered_name !== name) throw new PortalError(409, "Este envio j\xE1 foi usado para cadastrar outro atendente.");
+        return { member: { id: String(previous.id), name: String(previous.name), active: previous.active === 1 }, token: null };
+      }
+      const token = "atd_" + randomBytes(32).toString("base64url");
+      const { id } = await store.insertAttendant(store, name, DEFAULT_COMMISSION_BPS, token, partner, "attendant");
+      await store.sql.prepare("INSERT INTO partner_team_members (attendant_id, partner_id, request_key, registered_name) VALUES (?, ?, ?, ?)").run(id, partner.id, requestKey, name);
+      return { member: { id, name, active: true }, token };
+    });
   }
   async authenticate(token) {
     if (!/^[A-Za-z0-9_-]{12,160}$/.test(token)) throw new PortalError(401, "Atendente n\xE3o encontrado pelo token informado.");
@@ -2781,7 +2823,11 @@ function createPortalHandler(store, options = {}) {
         else if (url.pathname === "/api/profile" && request.method === "PATCH") json(response, 200, await store.saveProfile(auth, await readJson(request, options.bodyLimit)));
         else if (url.pathname === "/api/partner/ads" && request.method === "GET") json(response, 200, await store.partnerAds(auth, url.searchParams.get("date") ?? ""));
         else if (url.pathname === "/api/partner/ads" && request.method === "POST") json(response, 200, await store.savePartnerAds(auth, await readJson(request, options.bodyLimit)));
-        else if (url.pathname === "/api/sales" && request.method === "POST") {
+        else if (url.pathname === "/api/partner/team" && request.method === "GET") json(response, 200, await store.partnerTeam(auth));
+        else if (url.pathname === "/api/partner/team" && request.method === "POST") {
+          const result = await store.createPartnerTeamMember(auth, await readJson(request, 4096), String(request.headers["idempotency-key"] ?? ""));
+          json(response, result.token ? 201 : 200, result);
+        } else if (url.pathname === "/api/sales" && request.method === "POST") {
           if (!manualSalesEnabled) throw new PortalError(410, "O lan\xE7amento manual de vendas foi desativado. As vendas s\xE3o aprovadas automaticamente pelo checkout.");
           const batch = await readJson(request, options.bodyLimit), result = await store.recordSales(auth, batch, String(request.headers["idempotency-key"] ?? ""));
           if (!result.duplicate && options.push) await Promise.allSettled([
@@ -3022,7 +3068,8 @@ import { get, put, del, issueSignedToken, presignUrl } from "@vercel/blob";
 var compress = promisify(gzip);
 var decompress = promisify(gunzip);
 var MAX_BYTES = 128 * 1024 * 1024;
-var TABLES = ["attendants", "checkouts", "schema_migrations", "batches", "receipts", "sales", "costs", "payouts", "gateway_withdrawals", "push_subscriptions", "admin_push_subscriptions", "push_server_keys", "backup_runs", "audit_events"];
+var TABLES = ["attendants", "partner_team_members", "checkouts", "schema_migrations", "batches", "receipts", "sales", "costs", "payouts", "gateway_withdrawals", "push_subscriptions", "admin_push_subscriptions", "push_server_keys", "backup_runs", "audit_events"];
+var TABLES_ADDED_AFTER_FIRST_BACKUP = /* @__PURE__ */ new Set(["gateway_withdrawals", "partner_team_members"]);
 var hash = (bytes) => createHash4("sha256").update(bytes).digest("hex");
 var pathFor = (id) => {
   if (!/^(daily-\d{4}-\d{2}-\d{2}(?:-[a-f0-9-]{36})?|manual-[a-f0-9-]{36})$/.test(id)) throw new PortalError(400, "Identificador do backup inv\xE1lido.");
@@ -3055,7 +3102,7 @@ async function decodeArchive(bytes) {
   if (archive.format !== "bravus-backup" || archive.version !== 1 || !Array.isArray(archive.tables)) throw new Error("Invalid backup format");
   const names = new Set(archive.tables.map((table) => table.name));
   const knownNames = new Set(TABLES);
-  if (names.size !== archive.tables.length || [...names].some((name) => !knownNames.has(name)) || TABLES.some((name) => name !== "gateway_withdrawals" && !names.has(name))) throw new Error("Invalid backup format");
+  if (names.size !== archive.tables.length || [...names].some((name) => !knownNames.has(name)) || TABLES.some((name) => !TABLES_ADDED_AFTER_FIRST_BACKUP.has(name) && !names.has(name))) throw new Error("Invalid backup format");
   return archive;
 }
 async function importArchive(db, archive) {

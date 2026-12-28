@@ -2,7 +2,7 @@ import Ranking from './Ranking.tsx';
 import MinhasIndicacoes from './MinhasIndicacoes.tsx';
 import { useEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, FormEvent, ReactNode } from 'react';
-import { AlertCircle, ArrowRight, CalendarDays, Camera, Check, CheckCircle2, ChevronDown, ClipboardPaste, Copy, DollarSign, ExternalLink, FileImage, FileText, History, Info, KeyRound, LoaderCircle, Megaphone, Plus, RefreshCw, Save, ShieldCheck, ShoppingCart, Trash2, Trophy, UserPlus, UserRound, Wallet, X } from 'lucide-react';
+import { AlertCircle, ArrowRight, CalendarDays, Camera, Check, CheckCircle2, ChevronDown, ClipboardPaste, Copy, DollarSign, ExternalLink, FileImage, FileText, History, Info, KeyRound, LoaderCircle, Megaphone, Plus, RefreshCw, Save, ShieldCheck, ShoppingCart, Trash2, Trophy, UserPlus, UserRound, Users, Wallet, X } from 'lucide-react';
 import { amountToCents, businessToday, checkoutFee, dateLabel, demoInitial, demoPortal, DEFAULT_SALE_ALERT, money, payoutNet, saleEarnings, allocatedSaleFee, accountCheckouts, renderSaleAlert, periodLabels, pixLabels, saleStatusLabel } from './domain.ts';
 import type { AccountKind, Checkout, Period, Portal } from './domain.ts';
 import { ApiError, currentToken, PortalClient, readReceipt } from './client.ts';
@@ -14,6 +14,7 @@ import type { DraftRow as SaleRow } from './sales-drafts.ts';
 import { useSalesDraft } from './useSalesDraft.ts';
 import PartnerAds from './PartnerAds.tsx';
 import PartnerFinancialSummary from './PartnerFinancialSummary.tsx';
+import PartnerTeam from './PartnerTeam.tsx';
 import { applyPageMetadata } from './page-metadata.ts';
 import { publicAssetUrl } from './pwa.ts';
 import { clipboardFiles, readClipboardImage } from './clipboard-receipts.ts';
@@ -22,9 +23,9 @@ import { receiptViewFromInput } from './receipts.ts';
 import type { ReceiptView } from './receipts.ts';
 import { attendantCheckoutUrl, GENERAL_CHECKOUT_URL } from './checkout-link.ts';
 
-type Tab = 'sales' | 'marketing' | 'ranking' | 'payouts' | 'referrals' | 'profile';
+type Tab = 'sales' | 'marketing' | 'ranking' | 'payouts' | 'referrals' | 'team' | 'profile';
 type Notice = { text: string; error?: boolean };
-const tabs = [{ id: 'sales', label: 'Vendas', icon: History }, { id: 'marketing', label: 'ADS e ROI', icon: Megaphone }, { id: 'ranking', label: 'Ranking', icon: Trophy }, { id: 'payouts', label: 'Repasses', icon: History }, { id: 'referrals', label: 'Minhas indicações', icon: UserPlus }, { id: 'profile', label: 'Meus Dados e PIX', icon: UserRound }] as const;
+const tabs = [{ id: 'sales', label: 'Vendas', icon: History }, { id: 'marketing', label: 'ADS e ROI', icon: Megaphone }, { id: 'ranking', label: 'Ranking', icon: Trophy }, { id: 'payouts', label: 'Repasses', icon: History }, { id: 'referrals', label: 'Minhas indicações', icon: UserPlus }, { id: 'team', label: 'Minha equipe', icon: Users }, { id: 'profile', label: 'Meus Dados e PIX', icon: UserRound }] as const;
 // Manual sales are a legacy test fixture only. A mode name by itself is not a
 // permission: the test build must explicitly opt in, so an accidental e2e
 // preview/deploy cannot expose this workflow to attendants or partners.
@@ -32,7 +33,7 @@ const MANUAL_SALES_ENABLED = import.meta.env.MODE === 'e2e' && import.meta.env.V
 const MANUAL_PIX_KEY = 'd026e4d9-0a17-4ecf-b2fe-61e0ff386e6f';
 function initialTab(): Tab {
   const value = new URLSearchParams(window.location.search).get('aba');
-  return value === 'perfil' ? 'profile' : value === 'ranking' ? 'ranking' : value === 'indicacoes' ? 'referrals' : 'sales';
+  return value === 'perfil' ? 'profile' : value === 'ranking' ? 'ranking' : value === 'indicacoes' ? 'referrals' : value === 'equipe' ? 'team' : 'sales';
 }
 
 function Dialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
@@ -241,7 +242,8 @@ export default function App() {
   const display = { ...rawDisplay, checkouts: accountCheckouts(rawDisplay.checkouts, rawDisplay.profile.accountKind, rawDisplay.profile.partnerFeeRules, rawDisplay.today) };
   const profile = display.profile, finance = display.finance, partner = profile.accountKind === 'partner';
   const partnerPortal = partner || display.checkouts.some(checkout => checkout.id === 'exclusive_' + profile.id);
-  const visibleTabs = tabs.filter(item => item.id !== 'marketing' || partnerPortal);
+  const canManageTeam = partner && !!portal && !client.isDemo;
+  const visibleTabs = tabs.filter(item => (item.id !== 'marketing' || partnerPortal) && (item.id !== 'team' || canManageTeam));
   const identified = client.isDemo || !!portal;
   const partnerEntry = document.documentElement.dataset.portalEntry === 'partner' || /\/parceiro(?:\.html)?\/?$/.test(window.location.pathname);
   const publicPartnerEntry = partnerEntry && client.isDemo;
@@ -255,8 +257,11 @@ export default function App() {
     }
   }, [identified, partnerPortal, partnerEntry, publicPartnerEntry, client]);
   useEffect(() => { if (!partnerPortal && tab === 'marketing') setTab('sales'); }, [partnerPortal, tab]);
+  useEffect(() => {
+    if (tab === 'team' && (identified || error) && !canManageTeam) setTab('sales');
+  }, [tab, identified, error, canManageTeam]);
   const manualSalesEnabled = MANUAL_SALES_ENABLED || portal?.manualSales === true;
-  const showSalesSummary = tab !== 'profile' && tab !== 'referrals';
+  const showSalesSummary = tab !== 'profile' && tab !== 'referrals' && tab !== 'team';
   if (publicPartnerEntry) return <div className="portal-shell"><header className="portal-header"><span className="brand"><Brand /></span></header><main><BrandIntro accountKind="partner" /><section className="panel"><h2>Acesso individual do parceiro</h2><p className="section-description">Use o link individual enviado pela administração para abrir suas vendas e pagamentos.</p></section></main></div>;
   return <div className="portal-shell"><a className="skip-link" href="#portal-main" onClick={event => { event.preventDefault(); document.getElementById('portal-main')?.focus(); }}>Pular para o conteúdo</a>
     <header className="portal-header"><a className="brand" href="#" onClick={event => { event.preventDefault(); setTab('sales'); }} aria-label="Lucro Certo Pay início"><Brand /></a><div className="header-access"><span className={`access-status ${client.isDemo ? 'demo' : ''}`}><ShieldCheck size={12} />{client.isDemo ? 'Demonstração' : 'Acesso individual'}</span><span className="attendant-name">{portal?.profile.name ?? 'Seu portal'}</span><button className="avatar" aria-label="Abrir meus dados" onClick={() => setTab('profile')}><ProfileAvatar photoUrl={profile.photoUrl} name={profile.name} /></button></div></header>
@@ -279,6 +284,7 @@ export default function App() {
         {tab === 'ranking' && <Ranking key={client.token || 'demo'} client={client} today={display.today} refreshKey={portal} />}
         {tab === 'payouts' && <section className="panel payouts-panel"><div className="section-title"><History size={17} /><h2>MEUS REPASSES</h2></div><div className="payout-summary"><div><span>Saldo disponível</span><strong>{money(finance.availableCents)}</strong></div><div><span>Total pago</span><strong>{money(finance.paidPayoutNetCents)}</strong></div></div><p className="payout-help">Os repasses são feitos e registrados manualmente pela administração. O histórico será atualizado após o pagamento. {partnerPortal ? <>O valor registrado para pagamento é enviado no PIX. ADS servem apenas para controle de lucro e ROI, sem desconto no repasse.</> : <>Consulte abaixo os valores enviados no PIX.</>}</p>{!profile.pixKey && <div className="pix-reminder"><Info size={14} /><span>Cadastre sua chave PIX para receber os pagamentos da administração.</span><button onClick={() => setTab('profile')}>Cadastrar PIX <ArrowRight size={13} /></button></div>}{display.payouts.length ? <div className="table-scroll"><table><thead><tr><th>Solicitado em</th><th>Valor reservado / debitado</th><th>PIX pago</th><th>Status</th><th>Pagamento</th><th>Observação</th></tr></thead><tbody>{display.payouts.map(payout => <tr key={payout.id}><td>{new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo' }).format(new Date(payout.requestedAt))}</td><td className="money-cell">{money(payout.amountCents)}</td><td className="money-cell">{payout.status === 'paid' ? money(payoutNet(payout)) : '—'}</td><td><span className={`payout-badge ${payout.status}`}>{payout.status === 'pending' ? 'Em análise' : payout.status === 'paid' ? 'Pago' : 'Cancelado'}</span></td><td>{payout.paidAt ? new Intl.DateTimeFormat('pt-BR').format(new Date(payout.paidAt)) : '—'}</td><td>{payout.note || '—'}</td></tr>)}</tbody></table></div> : <Empty icon={<Wallet size={26} />} title="Nenhum repasse por enquanto">Os pagamentos registrados pela administração aparecerão aqui.</Empty>}</section>}
         {tab === 'referrals' && <MinhasIndicacoes key={client.token || 'demo'} client={client} notify={setNotice} />}
+        {tab === 'team' && canManageTeam && <PartnerTeam key={client.token} client={client} notify={setNotice} />}
         {tab === 'profile' && (portal ? <ProfileForm key={`${profile.id}-${client.token}`} profile={profile} client={client} disabled={!canInteract} refresh={refresh} notify={setNotice} /> : loading ? <div className="panel loading-state" role="status"><LoaderCircle size={22} className="spin" />Carregando seus dados...</div> : null)}
       </div>
       <footer className="portal-footer"><span><span className="footer-brand">Lucro Certo Pay BRASIL</span> Pesca · Agro · Aventura</span>{!client.isDemo && <button onClick={async () => { try { await navigator.clipboard.writeText(window.location.href); setNotice({ text: 'Seu link individual foi copiado. Compartilhe apenas com o responsável pelo acesso.' }); } catch { setNotice({ text: 'Não foi possível copiar o link neste navegador.', error: true }); } }}><KeyRound size={12} />Copiar meu link individual<Copy size={11} /></button>}{!partner && <a href="#/admin">Administração</a>}</footer>

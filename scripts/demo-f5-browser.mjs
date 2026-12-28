@@ -14,7 +14,7 @@ const ADMIN_URL = `${BASE}/?aba=indicacoes#/admin`;
 const ANA_URL = `${BASE}/?aba=indicacoes#/atendente/preview_ana_indicacao_2026_0123456789abcdef`;
 const KEY = 'fixture_preview_admin_012345678901234567890123456789';
 const REF = 'EXT-F5-0001';
-const OUT = '.bravus/f5-browser';
+const OUT = process.env.BRAVUS_DEMO_OUTPUT ?? '.bravus/f5-browser';
 
 mkdirSync(OUT, { recursive: true });
 
@@ -41,6 +41,7 @@ async function gotoAdmin() {
 // ---- 1. Administração: piloto e configurações ----
 log('goto admin');
 await gotoAdmin();
+await page.getByText('Configurações do programa', { exact: true }).click();
 await page.getByRole('heading', { name: 'Piloto de indicação' }).waitFor({ timeout: 30_000 });
 await page.waitForTimeout(600);
 await shot('01-admin-piloto');
@@ -94,7 +95,7 @@ const reserveInput = page.getByLabel('Valor da reserva para Ana Indicadora');
 console.log('reserve inputs na tela:', await page.getByLabel(/Valor da reserva/).count());
 console.log('diag:', JSON.stringify({
   trsAna: await page.locator('tr').filter({ hasText: 'Ana Indicadora' }).count(),
-  loadError: await page.locator('.admin-alert').first().innerText().catch(() => 'sem alert'),
+  loadError: (await page.locator('.admin-alert').allTextContents())[0] ?? 'sem alert',
   atualizarVisible: await page.getByRole('button', { name: 'Atualizar' }).first().isVisible().catch(() => false),
 }));
 try {
@@ -119,6 +120,7 @@ const payoutLine = (await page.locator('tr').filter({ hasText: REF }).first().in
 log(`linha do repasse (tela): ${payoutLine}`);
 log(`Ana pago (tela): ${paid}`);
 await shot('05-admin-repasse');
+await page.getByText('Ver conciliação por lote', { exact: true }).click();
 await page.getByRole('heading', { name: 'Conciliação por lote' }).scrollIntoViewIfNeeded();
 await page.waitForTimeout(400);
 await shot('06-admin-conciliacao');
@@ -138,6 +140,7 @@ log(`CSV (${csv.length} bytes): ${JSON.stringify(csv.replace(/^/, '').split('\r\
 log('ana confere no portal');
 await page.goto(ANA_URL, { waitUntil: 'domcontentloaded' });
 await page.getByRole('heading', { name: 'MINHAS INDICAÇÕES' }).waitFor({ timeout: 30_000 });
+await page.getByText('Histórico de comissões e pagamentos', { exact: true }).click();
 await page.getByRole('heading', { name: 'Meus repasses' }).waitFor({ timeout: 20_000 });
 await page.waitForTimeout(800);
 const anaPaidCard = await page.locator('.referral-balance-card').filter({ hasText: 'Pago' }).locator('strong').innerText();

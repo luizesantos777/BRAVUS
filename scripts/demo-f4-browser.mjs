@@ -78,6 +78,7 @@ await page.getByRole('heading', { name: 'MINHAS INDICAÇÕES' }).waitFor({ timeo
 await page.waitForTimeout(3000);
 const portalBody = (await page.locator('section.panel').filter({ has: page.getByRole('heading', { name: 'MINHAS INDICAÇÕES' }) }).first().innerText()).replace(/\s+/g, ' ').trim();
 log('portal panel text: ' + portalBody.slice(0, 700));
+await page.getByText('Histórico de comissões e pagamentos', { exact: true }).click();
 await page.getByRole('heading', { name: 'Meus repasses' }).waitFor({ timeout: 20_000 });
 await page.waitForTimeout(800);
 const anaPaidCard = page.locator('.referral-balance-card').filter({ hasText: 'Pago' }).locator('strong').innerText();

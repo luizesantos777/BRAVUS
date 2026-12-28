@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -5,13 +6,13 @@ import { execFileSync } from 'node:child_process';
 // Demo de navegador do fluxo completo F5 (Sistema de Indicação BRAVUS):
 // piloto → convite → solicitação pública → aprovação → grade → venda R$ 500 (R$ 25)
 // → estorno R$ 100 (R$ 20) → reserva → confirmação com responsável/destino/lote →
-// CSV → Minhas indicações → auditoria. Roda contra API :3002 + Vite :5174
+// CSV → extrato pela API → auditoria. Roda contra API :3002 + Vite :5174
 // (banco .bravus/preview-f5.sqlite), preservando o preview F4 (:3001/:5173).
 const localUrl = new URL(process.env.BRAVUS_DEMO_URL ?? 'http://127.0.0.1:5174');
 if (localUrl.protocol !== 'http:' || localUrl.hostname !== '127.0.0.1') throw new Error('Use um preview local de teste.');
 const BASE = localUrl.origin;
 const ADMIN_URL = `${BASE}/?aba=indicacoes#/admin`;
-const ANA_URL = `${BASE}/?aba=indicacoes#/atendente/preview_ana_indicacao_2026_0123456789abcdef`;
+const ANA_HEADERS = { Authorization: 'Bearer preview_ana_indicacao_2026_0123456789abcdef' };
 const KEY = 'fixture_preview_admin_012345678901234567890123456789';
 const REF = 'EXT-F5-0001';
 const OUT = process.env.BRAVUS_DEMO_OUTPUT ?? '.bravus/f5-browser';
@@ -46,16 +47,12 @@ await page.getByRole('heading', { name: 'Piloto de indicação' }).waitFor({ tim
 await page.waitForTimeout(600);
 await shot('01-admin-piloto');
 
-// ---- 2. Ana cria o convite ----
-log('ana cria convite');
-await page.goto(ANA_URL, { waitUntil: 'domcontentloaded' });
-await page.getByRole('heading', { name: 'MINHAS INDICAÇÕES' }).waitFor({ timeout: 30_000 });
-await page.getByRole('button', { name: /Criar convite/ }).click();
-await page.locator('#referral-link').waitFor({ timeout: 20_000 });
-const link = await page.locator('#referral-link').inputValue();
-const token = /#\/indicacao\/([A-Za-z0-9_-]+)/.exec(link)?.[1] ?? '';
-log(`convite criado: ${token.slice(0, 12)}…`);
-await shot('02-ana-convite');
+// ---- 2. Gera um convite de teste para a Ana pela API ----
+const inviteResponse = await ctx.request.post(`${BASE}/api/referrals/invites`, { headers: ANA_HEADERS });
+assert.equal(inviteResponse.status(), 201);
+const { token } = await inviteResponse.json();
+assert.match(token, /^[A-Za-z0-9_-]+$/);
+log('convite criado pela API');
 
 // ---- 3. Bruno envia a solicitação na página pública ----
 log('bruno envia solicitação');
@@ -136,20 +133,14 @@ await download.saveAs(csvPath);
 const csv = readFileSync(csvPath, 'utf8');
 log(`CSV (${csv.length} bytes): ${JSON.stringify(csv.replace(/^/, '').split('\r\n').filter(Boolean))}`);
 
-// ---- 8. Portal da Ana ----
-log('ana confere no portal');
-await page.goto(ANA_URL, { waitUntil: 'domcontentloaded' });
-await page.getByRole('heading', { name: 'MINHAS INDICAÇÕES' }).waitFor({ timeout: 30_000 });
-await page.getByText('Histórico de comissões e pagamentos', { exact: true }).click();
-await page.getByRole('heading', { name: 'Meus repasses' }).waitFor({ timeout: 20_000 });
-await page.waitForTimeout(800);
-const anaPaidCard = await page.locator('.referral-balance-card').filter({ hasText: 'Pago' }).locator('strong').innerText();
-const anaPayoutRow = (await page.locator('tr').filter({ hasText: REF }).first().innerText()).replace(/\s+/g, ' ').trim();
-const funderLine = (await page.locator('section.panel').filter({ has: page.getByRole('heading', { name: 'MINHAS INDICAÇÕES' }) }).locator('text=/Financiamento do incentivo/').first().innerText()).trim();
-log(`Ana (portal) Pago: ${anaPaidCard.trim()}`);
-log(`Ana (portal) repasse: ${anaPayoutRow}`);
-log(`Ana (portal) financiamento: ${funderLine}`);
-await shot('07-ana-portal');
+// ---- 8. Confere o extrato da participante pela API ----
+const statementResponse = await ctx.request.get(`${BASE}/api/referrals/me`, { headers: ANA_HEADERS });
+assert.equal(statementResponse.status(), 200);
+const ana = await statementResponse.json();
+assert.equal(ana.balances.paidCents, 2000);
+assert.ok(ana.payouts.some(item => item.externalReference === REF && item.state === 'confirmed'));
+log(`Ana (API) Pago: ${ana.balances.paidCents}¢`);
+log(`Ana (API) financiamento: ${ana.costFundedBy}`);
 
 // ---- 9. Auditoria ----
 log('auditoria');

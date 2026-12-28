@@ -331,6 +331,7 @@ function accountCheckouts(checkouts, accountKind, rules = [], date = businessTod
   const base = accountKind === "partner" ? [checkouts.find((item) => item.id.startsWith("exclusive_")) ?? checkouts.find((item) => item.id === PARTNER_CHECKOUT.id) ?? PARTNER_CHECKOUT] : checkouts.filter((checkout) => checkout.id !== PARTNER_CHECKOUT.id);
   if (accountKind !== "partner" && !rules.length) return base;
   const tariff = partnerTariffAt(rules, date);
+  if (accountKind !== "partner" && !tariff.effectiveFrom) return base;
   return base.map((checkout) => ({ ...checkout, feeBps: tariff.feeBps, fixedFeeCents: tariff.fixedFeeCents, higherTier: null }));
 }
 function withdrawalFees(accountKind) {
@@ -683,6 +684,33 @@ var PortalError = class extends Error {
 };
 var systemActor = { id: "system", name: "Sistema / terminal" };
 var referralRuleColumns = "id, rate_bps, valid_from, calculation_base, checkout_origins, actor_name, created_at";
+var teamMemberColumns = "a.id, a.name, a.active, a.commission_bps AS commissionBps, a.partner_fee_rules AS partnerFeeRules";
+function readAttendantRate(data) {
+  const { commission, fee, fixedFee } = data;
+  if (commission !== void 0 && typeof commission !== "string") invalid("Informe a comiss\xE3o do atendente como percentual.");
+  const hasTariff = fee !== void 0 || fixedFee !== void 0;
+  if (hasTariff && (typeof fee !== "string" || typeof fixedFee !== "string")) invalid("Informe o percentual e o valor fixo da taxa da venda.");
+  try {
+    const commissionBps = typeof commission === "string" ? percentageToBps(commission) : void 0;
+    const tariff = typeof fee === "string" && typeof fixedFee === "string" ? {
+      feeBps: percentageToBps(fee),
+      fixedFeeCents: /^0+(?:[.,]0{1,2})?$/.test(fixedFee.trim()) ? 0 : amountToCents(fixedFee)
+    } : void 0;
+    return { commissionBps, tariff };
+  } catch (error) {
+    return invalid(error.message);
+  }
+}
+function teamMember(row) {
+  const { feeBps, fixedFeeCents, effectiveFrom } = partnerTariffAt(JSON.parse(String(row.partnerFeeRules)));
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    active: row.active === 1,
+    commissionBps: Number(row.commissionBps),
+    tariff: effectiveFrom ? { feeBps, fixedFeeCents } : null
+  };
+}
 function referralRuleFromRow(row) {
   return {
     id: String(row.id),
@@ -1215,53 +1243,53 @@ var PortalStore = class _PortalStore {
       if (current.accountKind === "partner") {
         const fee = typeof data.fee === "string" ? data.fee : invalid("Informe o percentual e a taxa fixa do parceiro.");
         const fixedFee = typeof data.fixedFee === "string" ? data.fixedFee : invalid("Informe o percentual e a taxa fixa do parceiro.");
-        let feeBps2, fixedFeeCents2;
+        let feeBps, fixedFeeCents;
         try {
-          feeBps2 = percentageToBps(fee);
-          fixedFeeCents2 = /^0+(?:[.,]0{1,2})?$/.test(fixedFee.trim()) ? 0 : amountToCents(fixedFee);
+          feeBps = percentageToBps(fee);
+          fixedFeeCents = /^0+(?:[.,]0{1,2})?$/.test(fixedFee.trim()) ? 0 : amountToCents(fixedFee);
         } catch (error) {
           return invalid(error.message);
         }
         const effectiveFrom = businessToday();
         const previousRules = JSON.parse(String(current.partnerFeeRules));
         const rules = previousRules.filter((rule) => rule.effectiveFrom !== effectiveFrom);
-        rules.push({ effectiveFrom, feeBps: feeBps2, fixedFeeCents: fixedFeeCents2 });
-        rules.sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
-        const serializedRules = JSON.stringify(rules);
-        await store.sql.prepare("UPDATE attendants SET partner_fee_rules = ? WHERE id = ?").run(serializedRules, id);
-        await store.audit(actor, "partner.tariff_changed", id, String(current.name), { rules: String(current.partnerFeeRules) }, { rules: serializedRules, effectiveFrom, feeBps: feeBps2, fixedFeeCents: fixedFeeCents2 });
-        return { saved: true };
-      }
-      const hasCommission = typeof data.commission === "string";
-      const hasTariff = typeof data.fee === "string" && typeof data.fixedFee === "string";
-      if (!hasCommission && !hasTariff) return invalid("Informe a comiss\xE3o ou a tarifa da venda (percentual e taxa fixa).");
-      let commissionBps = Number(current.commissionBps), feeBps = 0, fixedFeeCents = 0;
-      try {
-        if (hasCommission) commissionBps = percentageToBps(data.commission);
-        if (hasTariff) {
-          feeBps = percentageToBps(data.fee);
-          fixedFeeCents = /^0+(?:[.,]0{1,2})?$/.test(data.fixedFee.trim()) ? 0 : amountToCents(data.fixedFee);
-        }
-      } catch (error) {
-        return invalid(error.message);
-      }
-      const before = { commissionBps: Number(current.commissionBps), tariff: String(current.partnerFeeRules) };
-      if (hasCommission) await store.sql.prepare("UPDATE attendants SET commission_bps = ? WHERE id = ?").run(commissionBps, id);
-      const after = { commissionBps: hasCommission ? commissionBps : void 0 };
-      if (hasTariff) {
-        const effectiveFrom = businessToday();
-        const rules = JSON.parse(String(current.partnerFeeRules)).filter((rule) => rule.effectiveFrom !== effectiveFrom);
         rules.push({ effectiveFrom, feeBps, fixedFeeCents });
         rules.sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
         const serializedRules = JSON.stringify(rules);
         await store.sql.prepare("UPDATE attendants SET partner_fee_rules = ? WHERE id = ?").run(serializedRules, id);
-        after.tariff = serializedRules;
-        after.feeBps = feeBps;
-        after.fixedFeeCents = fixedFeeCents;
+        await store.audit(actor, "partner.tariff_changed", id, String(current.name), { rules: String(current.partnerFeeRules) }, { rules: serializedRules, effectiveFrom, feeBps, fixedFeeCents });
+        return { saved: true };
       }
-      await store.audit(actor, "attendant.rule_updated", id, String(current.name), before, after);
+      const commission = typeof data.commission === "string" ? data.commission : void 0;
+      const tariff = typeof data.fee === "string" && typeof data.fixedFee === "string" ? { fee: data.fee, fixedFee: data.fixedFee } : {};
+      const change = readAttendantRate({ commission, ...tariff });
+      if (change.commissionBps === void 0 && !change.tariff) invalid("Informe a comiss\xE3o ou a tarifa da venda (percentual e taxa fixa).");
+      await store.writeAttendantRate(current, change, actor);
       return { saved: true };
     });
+  }
+  async writeAttendantRate(current, change, actor) {
+    const id = String(current.id);
+    const { commissionBps, tariff } = change;
+    if (commissionBps === void 0 && !tariff) invalid("Informe a comiss\xE3o ou a taxa da venda.");
+    const before = { commissionBps: Number(current.commissionBps), tariff: String(current.partnerFeeRules) };
+    const after = {};
+    let rulesJson = before.tariff;
+    if (commissionBps !== void 0) {
+      await this.sql.prepare("UPDATE attendants SET commission_bps = ? WHERE id = ?").run(commissionBps, id);
+      after.commissionBps = commissionBps;
+    }
+    if (tariff) {
+      const effectiveFrom = businessToday();
+      const rules = JSON.parse(before.tariff).filter((rule) => rule.effectiveFrom !== effectiveFrom);
+      rules.push({ effectiveFrom, ...tariff });
+      rules.sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+      rulesJson = JSON.stringify(rules);
+      await this.sql.prepare("UPDATE attendants SET partner_fee_rules = ? WHERE id = ?").run(rulesJson, id);
+      Object.assign(after, tariff, { tariff: rulesJson });
+    }
+    await this.audit(actor, "attendant.rule_updated", id, String(current.name), before, after);
+    return { ...current, commissionBps: commissionBps ?? before.commissionBps, partnerFeeRules: rulesJson };
   }
   async adminSetRouting(id, input, actor = systemActor) {
     const data = this.adminFields(input);
@@ -1346,28 +1374,40 @@ var PortalStore = class _PortalStore {
   }
   async partnerTeam(auth) {
     const partner = await this.teamPartner(auth);
-    const rows2 = await this.sql.prepare(`SELECT a.id, a.name, a.active FROM partner_team_members m
+    const rows2 = await this.sql.prepare(`SELECT ${teamMemberColumns} FROM partner_team_members m
       JOIN attendants a ON a.id = m.attendant_id WHERE m.partner_id = ?
       ORDER BY a.created_at DESC, a.id`).all(partner.id);
-    return rows2.map((row) => ({ id: String(row.id), name: String(row.name), active: row.active === 1 }));
+    return rows2.map(teamMember);
+  }
+  async setPartnerTeamMemberRate(auth, id, input) {
+    const change = readAttendantRate(this.adminFields(input));
+    return this.withTransaction(async (store) => {
+      const partner = await store.teamPartner(auth);
+      const row = await store.sql.prepare(`SELECT ${teamMemberColumns} FROM partner_team_members m
+        JOIN attendants a ON a.id = m.attendant_id WHERE m.partner_id = ? AND m.attendant_id = ? AND a.account_kind = 'attendant'`).get(partner.id, id);
+      if (!row) throw new PortalError(404, "Atendente n\xE3o encontrado na sua equipe.");
+      return teamMember(await store.writeAttendantRate(row, change, partner));
+    });
   }
   async createPartnerTeamMember(auth, input, requestKey) {
     const data = this.adminFields(input);
     const name = typeof data.name === "string" ? data.name.trim() : "";
     if (!name || name.length > 120) invalid("Informe o nome do atendente com at\xE9 120 caracteres.");
     if (!/^[A-Za-z0-9_-]{12,100}$/.test(requestKey)) invalid("Identificador de cadastro inv\xE1lido. Atualize a p\xE1gina e tente novamente.");
+    const { commissionBps = DEFAULT_COMMISSION_BPS, tariff } = readAttendantRate(data);
     return this.withTransaction(async (store) => {
       const partner = await store.teamPartner(auth);
-      const previous = await store.sql.prepare(`SELECT m.registered_name, a.id, a.name, a.active FROM partner_team_members m
+      const previous = await store.sql.prepare(`SELECT m.registered_name, ${teamMemberColumns} FROM partner_team_members m
         JOIN attendants a ON a.id = m.attendant_id WHERE m.partner_id = ? AND m.request_key = ?`).get(partner.id, requestKey);
       if (previous) {
         if (previous.registered_name !== name) throw new PortalError(409, "Este envio j\xE1 foi usado para cadastrar outro atendente.");
-        return { member: { id: String(previous.id), name: String(previous.name), active: previous.active === 1 }, token: null };
+        return { member: teamMember(previous), token: null };
       }
       const token = "atd_" + randomBytes(32).toString("base64url");
-      const { id } = await store.insertAttendant(store, name, DEFAULT_COMMISSION_BPS, token, partner, "attendant");
+      const { id } = await store.insertAttendant(store, name, commissionBps, token, partner, "attendant");
       await store.sql.prepare("INSERT INTO partner_team_members (attendant_id, partner_id, request_key, registered_name) VALUES (?, ?, ?, ?)").run(id, partner.id, requestKey, name);
-      return { member: { id, name, active: true }, token };
+      const row = { id, name, active: 1, commissionBps, partnerFeeRules: "[]" };
+      return { member: teamMember(tariff ? await store.writeAttendantRate(row, { tariff }, partner) : row), token };
     });
   }
   async authenticate(token) {
@@ -2813,6 +2853,7 @@ function createPortalHandler(store, options = {}) {
         const requestedPeriod = url.searchParams.get("period") ?? "today";
         if (!Object.hasOwn(periodLabels, requestedPeriod)) throw new PortalError(400, "Per\xEDodo inv\xE1lido.");
         const period = requestedPeriod;
+        const teamRate = url.pathname.match(/^\/api\/partner\/team\/([a-f0-9-]{36})\/rate$/);
         if (url.pathname.startsWith("/api/push/")) {
           if (!options.push) throw new PortalError(503, "As notifica\xE7\xF5es push ainda n\xE3o est\xE3o dispon\xEDveis neste servidor.");
           if (url.pathname === "/api/push/config" && request.method === "GET") json(response, 200, await options.push.config(auth));
@@ -2827,7 +2868,8 @@ function createPortalHandler(store, options = {}) {
         else if (url.pathname === "/api/partner/team" && request.method === "POST") {
           const result = await store.createPartnerTeamMember(auth, await readJson(request, 4096), String(request.headers["idempotency-key"] ?? ""));
           json(response, result.token ? 201 : 200, result);
-        } else if (url.pathname === "/api/sales" && request.method === "POST") {
+        } else if (teamRate && request.method === "PATCH") json(response, 200, await store.setPartnerTeamMemberRate(auth, teamRate[1], await readJson(request, 4096)));
+        else if (url.pathname === "/api/sales" && request.method === "POST") {
           if (!manualSalesEnabled) throw new PortalError(410, "O lan\xE7amento manual de vendas foi desativado. As vendas s\xE3o aprovadas automaticamente pelo checkout.");
           const batch = await readJson(request, options.bodyLimit), result = await store.recordSales(auth, batch, String(request.headers["idempotency-key"] ?? ""));
           if (!result.duplicate && options.push) await Promise.allSettled([

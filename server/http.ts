@@ -252,6 +252,7 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
         const requestedPeriod = url.searchParams.get('period') ?? 'today';
         if (!Object.hasOwn(periodLabels, requestedPeriod)) throw new PortalError(400, 'Período inválido.');
         const period = requestedPeriod as Period;
+        const teamRate = url.pathname.match(/^\/api\/partner\/team\/([a-f0-9-]{36})\/rate$/);
         if (url.pathname.startsWith('/api/push/')) {
           if (!options.push) throw new PortalError(503, 'As notificações push ainda não estão disponíveis neste servidor.');
           if (url.pathname === '/api/push/config' && request.method === 'GET') json(response, 200, (await options.push.config(auth)));
@@ -268,6 +269,7 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
           const result = await store.createPartnerTeamMember(auth, await readJson(request, 4096), String(request.headers['idempotency-key'] ?? ''));
           json(response, result.token ? 201 : 200, result);
         }
+        else if (teamRate && request.method === 'PATCH') json(response, 200, await store.setPartnerTeamMemberRate(auth, teamRate[1], await readJson(request, 4096)));
         else if (url.pathname === '/api/sales' && request.method === 'POST') {
           if (!manualSalesEnabled) throw new PortalError(410, 'O lançamento manual de vendas foi desativado. As vendas são aprovadas automaticamente pelo checkout.');
           const batch = await readJson(request, options.bodyLimit), result = (await store.recordSales(auth, batch, String(request.headers['idempotency-key'] ?? '')));

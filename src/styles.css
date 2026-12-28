@@ -33,10 +33,16 @@
 .dialog-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:14px}
 .admin-row-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .admin-alert{color:#f3a4ad;font-size:12px;margin:8px 0}
-.partner-team-form{display:flex;align-items:flex-end;flex-wrap:wrap;gap:12px;margin:16px 0 20px}
-.partner-team-form>label{flex:1 1 220px;max-width:360px}
+.partner-team-form{margin:16px 0 20px}
+.partner-team-form>fieldset>label{max-width:360px}
+.partner-team-rates{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:12px;margin:12px 0;max-width:720px}
+.partner-team-rates>label+label{margin-top:0}
 .partner-team-list-title{margin:20px 0 10px;font-size:14px}
 .partner-team-list{list-style:none;margin:0;padding:0}
-.partner-team-list>li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--border)}
+.partner-team-list>li{padding:12px 0;border-top:1px solid var(--border)}
+.partner-team-member{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.partner-team-member .section-description{margin:4px 0}
+.partner-team-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.partner-team-rate-editor{padding-top:8px}
 .partner-team-list strong{overflow-wrap:anywhere}
 .partner-team-list .sale-status{flex:none}

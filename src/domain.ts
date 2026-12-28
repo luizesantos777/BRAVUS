@@ -31,11 +31,11 @@ export interface Payout { id: string; amountCents: number; withdrawalFeeCents?: 
 export interface ReceiptInput { name: string; mime: string; base64: string }
 export interface SaleInput { amount: string; checkoutId: string; time: string; note: string; receipt: ReceiptInput | null }
 export interface SaleBatch { date: string; sales: SaleInput[] }
-export interface Finance { grossCents: number; feeCents: number; transactionFeeCents: number; gatewayFeeCents: number; businessGatewayFeeCents: number; withdrawalFeeCents: number; businessShareCents: number; adsCents: number; commissionCents: number; availableCents: number; pendingPayoutCents: number; paidPayoutCents: number; paidPayoutNetCents: number; debtCents: number; count: number; pendingSalesCount: number; pendingSalesCents: number; rejectedSalesCount: number }
+export interface Finance { grossCents: number; feeCents: number; transactionFeeCents: number; gatewayFeeCents: number; businessGatewayFeeCents: number; withdrawalFeeCents: number; businessShareCents: number; adsCents: number; commissionCents: number; teamMarginCents?: number; availableCents: number; pendingPayoutCents: number; paidPayoutCents: number; paidPayoutNetCents: number; debtCents: number; count: number; pendingSalesCount: number; pendingSalesCents: number; rejectedSalesCount: number }
 export interface Portal { maxRequestBytes?: number; profile: Profile; checkouts: Checkout[]; sales: Sale[]; payouts: Payout[]; finance: Finance; marketing?: MarketingReport; today: string; manualSales?: boolean }
 export interface RankingEntry { id: string; name: string; photoUrl: string; grossCents: number; count: number; mine: boolean }
 export interface HistoricalTariffCheck { count: number; grossCents: number; actualFeeCents: number; expectedFeeCents: number }
-export interface AdminAttendant extends Pick<Profile, 'pixType' | 'pixKey' | 'pixOwner' | 'partnerFeeRules'> { historicalTariffCheck?: HistoricalTariffCheck; id: string; accountKind?: AccountKind; checkoutDomain?: CheckoutDomain; gatewayProvider?: GatewayProviderId | null; name: string; active: boolean; canDelete?: boolean; commissionBps: number; createdAt: string; salesCount: number; grossCents: number; finance: Finance; marketing?: MarketingReport; business?: PartnerBusinessSummary }
+export interface AdminAttendant extends Pick<Profile, 'pixType' | 'pixKey' | 'pixOwner' | 'partnerFeeRules'> { historicalTariffCheck?: HistoricalTariffCheck; id: string; accountKind?: AccountKind; checkoutDomain?: CheckoutDomain; gatewayProvider?: GatewayProviderId | null; name: string; active: boolean; canDelete?: boolean; commissionBps: number; createdAt: string; salesCount: number; grossCents: number; finance: Finance; marketing?: MarketingReport; business?: PartnerBusinessSummary; teamRateMinimum?: SaleTariff }
 export interface AdminPayout extends Payout { attendantId: string; attendantName: string; pixType: PixType; pixKey: string; pixOwner: string }
 export interface AdminGatewayProvider { id: GatewayProviderId; configured: boolean; excluded: boolean; pausedUntil: number | null }
 export interface GatewaySyncView {
@@ -53,14 +53,18 @@ export interface GatewaySyncView {
 export interface AdminDashboard { attendants: AdminAttendant[]; payouts: AdminPayout[]; checkouts: Checkout[]; pendingSalesCount: number; todayAdsCents: number; costs: AdminCost[]; gatewaySync?: GatewaySyncView; gatewayProviders?: AdminGatewayProvider[] }
 export interface Invitation { attendantId: string; accountKind?: AccountKind; name: string; token: string }
 export interface AttendantRateInput { commission?: string; fee?: string; fixedFee?: string }
+export type SaleTariff = Pick<PartnerFeeRule, 'feeBps' | 'fixedFeeCents'>;
 export interface PartnerTeamMember {
   id: string;
   name: string;
   active: boolean;
   commissionBps: number;
-  tariff: Pick<PartnerFeeRule, 'feeBps' | 'fixedFeeCents'> | null;
+  tariff: SaleTariff | null;
+  marginCents?: number;
 }
 export interface PartnerTeamRegistration { member: PartnerTeamMember; token: string | null }
+export interface PartnerTeamView { members: PartnerTeamMember[]; minimum: SaleTariff; beehiveMinimum?: SaleTariff }
+export interface TeamMarginDay { partnerId: string; date: string; amountCents: number }
 export interface DemoData { version: 1; settlementVersion?: 1; manualPayoutsVersion?: 1; submittedBatches?: Record<string, { hash: string; count: number }>; profile: Profile; sales: Sale[]; payouts: Payout[]; costs: DailyCost[]; receipts: Record<string, ReceiptInput> }
 export const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
 export const MAX_SALE_CENTS = 100_000_000;
@@ -148,8 +152,13 @@ export function checkoutFee(amountCents: number, checkout: Checkout): number {
 }
 export function checkoutTariffFee(amountCents: number, checkout: Checkout, verifiedProvider?: string, hasIndividualTariff = false): number {
   const configured = checkout.higherTier && amountCents > checkout.higherTier.aboveAmountCents ? checkout.higherTier : checkout;
+  return saleTariffAmount(amountCents, checkoutProviderTariff(configured, verifiedProvider, hasIndividualTariff));
+}
+export function checkoutProviderTariff(configured: SaleTariff, verifiedProvider?: string, hasIndividualTariff = false): SaleTariff {
   const usesBeehive = verifiedProvider === 'beehive' || verifiedProvider === 'beehive_card';
-  const tariff = usesBeehive && !hasIndividualTariff && configured.feeBps !== 1700 ? BEEHIVE_SALE_TARIFF : configured;
+  return usesBeehive && !hasIndividualTariff && configured.feeBps !== 1700 ? BEEHIVE_SALE_TARIFF : configured;
+}
+export function saleTariffAmount(amountCents: number, tariff: SaleTariff): number {
   return Math.floor((amountCents * tariff.feeBps + 5000) / 10000) + tariff.fixedFeeCents;
 }
 export function checkoutRateLabel(checkout: Checkout, amountCents?: number): string {
@@ -202,22 +211,25 @@ export function inPeriod(date: string, period: Period, today: string) {
   const lower = start.toISOString().slice(0, 10);
   return period === 'yesterday' ? date === lower : date >= lower && date <= today;
 }
-export function calculateFinance(sales: Sale[], costs: DailyCost[], payouts: Payout[], period: Period, today: string, accountKind?: AccountKind): Finance {
+export function calculateFinance(sales: Sale[], costs: DailyCost[], payouts: Payout[], period: Period, today: string, accountKind?: AccountKind, teamMargins: TeamMarginDay[] = []): Finance {
   const pending = sales.filter(sale => sale.status === 'pending' && inPeriod(sale.date, period, today));
   const rejectedSalesCount = sales.filter(sale => sale.status === 'rejected' && inPeriod(sale.date, period, today)).length;
   sales = sales.filter(sale => !sale.status || sale.status === 'approved');
-  const dates = new Set([...sales.map(sale => sale.date), ...costs.map(cost => cost.date)]);
-  let earned = 0, commissionCents = 0, debtCents = 0;
+  const marginsByDate = new Map(teamMargins.map(margin => [margin.date, margin.amountCents]));
+  const dates = new Set([...sales.map(sale => sale.date), ...costs.map(cost => cost.date), ...marginsByDate.keys()]);
+  let earned = 0, commissionCents = 0, teamMarginCents = 0, debtCents = 0;
   for (const date of dates) {
     const daily = sales.filter(sale => sale.date === date);
     const commission = daily.reduce((sum, sale) => sum + saleEarnings(sale), 0);
     // Partner ADS remain available to profit/ROI reporting, but never debit the
     // payout ledger, regardless of who entered the advertising cost or its date.
     const cost = costs.filter(cost => cost.date === date).reduce((sum, cost) => sum + (accountKind === 'partner' ? 0 : cost.adsCents) + cost.withdrawalFeeCents, 0);
-    earned += commission - cost;
+    const teamMargin = marginsByDate.get(date) ?? 0;
+    earned += commission + teamMargin - cost;
     if (inPeriod(date, period, today)) {
       commissionCents += commission;
-      debtCents += Math.max(0, cost - commission);
+      teamMarginCents += teamMargin;
+      debtCents += Math.max(0, cost - commission - teamMargin);
     }
   }
   const filtered = sales.filter(sale => inPeriod(sale.date, period, today));
@@ -229,7 +241,7 @@ export function calculateFinance(sales: Sale[], costs: DailyCost[], payouts: Pay
   const withdrawalFeeCents = filteredCosts.reduce((sum, cost) => sum + cost.withdrawalFeeCents, 0) + payouts.filter(payout => payout.status === 'paid' && inPeriod(businessToday(new Date(payout.paidAt ?? payout.requestedAt)), period, today)).reduce((sum, payout) => sum + (payout.withdrawalFeeCents ?? 0), 0);
   const businessShareCents = filtered.reduce((sum, sale) => sum + sale.amountCents - sale.feeCents - saleEarnings(sale), 0);
   const paidPayoutNetCents = payouts.filter(payout => payout.status === 'paid').reduce((sum, payout) => sum + payoutNet(payout), 0);
-  return { grossCents: filtered.reduce((sum, sale) => sum + sale.amountCents, 0), feeCents: transactionFeeCents + withdrawalFeeCents, transactionFeeCents, gatewayFeeCents, businessGatewayFeeCents, withdrawalFeeCents, businessShareCents, adsCents: filteredCosts.reduce((sum, cost) => sum + cost.adsCents, 0), commissionCents, availableCents: earned - pendingPayoutCents - paidPayoutCents, pendingPayoutCents, paidPayoutCents, paidPayoutNetCents, debtCents, count: filtered.length, pendingSalesCount: pending.length, pendingSalesCents: pending.reduce((sum, sale) => sum + sale.amountCents, 0), rejectedSalesCount };
+  return { grossCents: filtered.reduce((sum, sale) => sum + sale.amountCents, 0), feeCents: transactionFeeCents + withdrawalFeeCents, transactionFeeCents, gatewayFeeCents, businessGatewayFeeCents, withdrawalFeeCents, businessShareCents, adsCents: filteredCosts.reduce((sum, cost) => sum + cost.adsCents, 0), commissionCents, ...(teamMarginCents ? { teamMarginCents } : {}), availableCents: earned - pendingPayoutCents - paidPayoutCents, pendingPayoutCents, paidPayoutCents, paidPayoutNetCents, debtCents, count: filtered.length, pendingSalesCount: pending.length, pendingSalesCents: pending.reduce((sum, sale) => sum + sale.amountCents, 0), rejectedSalesCount };
 }
 export function calculateMarketingSummary(earningsCents: number, chargedAdsCents: number, ownAdsCents: number): MarketingSummary {
   const totalAdsCents = chargedAdsCents + ownAdsCents, profitCents = earningsCents - totalAdsCents;
@@ -237,7 +249,7 @@ export function calculateMarketingSummary(earningsCents: number, chargedAdsCents
 }
 export function calculateMarketing(finance: Finance, ownCosts: PartnerAdsCost[], period: Period, today: string): MarketingReport {
   const history = ownCosts.filter(cost => inPeriod(cost.date, period, today)).map(cost => ({ date: cost.date, adsCents: cost.adsCents }));
-  return { ...calculateMarketingSummary(finance.commissionCents, finance.adsCents, history.reduce((sum, cost) => sum + cost.adsCents, 0)), history: history.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 100) };
+  return { ...calculateMarketingSummary(finance.commissionCents + (finance.teamMarginCents ?? 0), finance.adsCents, history.reduce((sum, cost) => sum + cost.adsCents, 0)), history: history.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 100) };
 }
 export function validateSaleReview(input: unknown): { status: 'approved' | 'rejected'; note: string } {
   if (!input || typeof input !== 'object') throw new Error('Informe a decisão sobre a venda.');

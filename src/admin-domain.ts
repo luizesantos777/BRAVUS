@@ -18,6 +18,7 @@ export const auditActions = {
   'partner.sale_tariff_updated': 'Venda do parceiro atualizada para 12% + R$ 2,00',
   'partner.gateway_cost_recorded': 'Custo do gateway do parceiro registrado',
   'partner.tariff_changed': 'Taxa individual do parceiro alterada com vigência',
+  'partner.team_margin_refunded': 'Margem da equipe ajustada por estorno',
   'partner.dated_sale_repriced': 'Venda atualizada pela taxa individual vigente',
   'referral.invite_created': 'Convite de indicação criado',
   'referral.invite_revoked': 'Convite de indicação revogado',
@@ -58,16 +59,23 @@ export interface BackupStatus { configured: boolean; destination: 'private-blob'
 export function validateDateRange(start: string, end: string) {
   if (!validDate(start) || !validDate(end) || start > end || end > businessToday()) throw new Error('Informe um período válido, com início até o fim e sem datas futuras.');
 }
-export function financialReport(input: { gatewayWithdrawals?: GatewayTransfer[]; attendants: Pick<AdminAttendant, 'id' | 'name' | 'accountKind'>[]; sales: AdminSale[]; costs: AdminCost[]; payouts: AdminPayout[]; partnerAds?: (PartnerAdsCost & { attendantId: string })[] }, start: string, end: string, attendantId = ''): FinancialReport {
+export function financialReport(input: { gatewayWithdrawals?: GatewayTransfer[]; attendants: Pick<AdminAttendant, 'id' | 'name' | 'accountKind'>[]; sales: (AdminSale & { teamMarginCents?: number | null })[]; costs: AdminCost[]; payouts: AdminPayout[]; partnerAds?: (PartnerAdsCost & { attendantId: string })[]; teamMargins?: { partnerId: string; date: string; amountCents: number }[] }, start: string, end: string, attendantId = ''): FinancialReport {
   validateDateRange(start, end);
   const inside = (date: string) => date >= start && date <= end;
   const empty = (): FinancialTotals => ({ count: 0, pendingCount: 0, rejectedCount: 0, grossCents: 0, gatewayFeeCents: 0, gatewayCostCents: 0, commissionCents: 0, adsCents: 0, adjustmentsCents: 0, netCommissionCents: 0, paidPayoutCents: 0, paidPayoutNetCents: 0, withdrawalGatewayFeeCents: 0, attendantWithdrawalFeeCents: 0, businessWithdrawalFeeCents: 0, businessProfitCents: 0, cashMovementCents: 0 });
   const rows = new Map<string, FinancialRow>(input.attendants.filter(a => !attendantId || a.id === attendantId).map(a => [a.id, { ...empty(), attendantId: a.id, attendantName: a.name, accountKind: a.accountKind }]));
+  const marginsOnSales = new Map<string, number>();
+  const marginsByPartner = new Map<string, number>();
   for (const sale of input.sales) {
     const row = rows.get(sale.attendantId); if (!row || !inside(sale.date)) continue;
     if (sale.status === 'pending') { row.pendingCount++; continue; }
     if (sale.status === 'rejected') { row.rejectedCount++; continue; }
     row.count++; row.grossCents += sale.amountCents; row.gatewayFeeCents += sale.feeCents; row.gatewayCostCents += reportingGatewayCost(sale.amountCents); row.commissionCents += saleEarnings(sale);
+    if (sale.teamMarginCents) marginsOnSales.set(sale.attendantId, (marginsOnSales.get(sale.attendantId) ?? 0) + sale.teamMarginCents);
+  }
+  for (const margin of input.teamMargins ?? []) {
+    const row = rows.get(margin.partnerId);
+    if (row?.accountKind === 'partner' && inside(margin.date)) marginsByPartner.set(row.attendantId, (marginsByPartner.get(row.attendantId) ?? 0) + margin.amountCents);
   }
   for (const cost of input.costs) {
     const row = rows.get(cost.attendantId); if (!row || !inside(cost.date)) continue;
@@ -86,10 +94,11 @@ export function financialReport(input: { gatewayWithdrawals?: GatewayTransfer[];
   for (const row of rows.values()) {
     row.businessWithdrawalFeeCents = row.withdrawalGatewayFeeCents - row.attendantWithdrawalFeeCents;
     const debitAds = row.accountKind === 'partner' ? 0 : row.adsCents;
-    row.netCommissionCents = row.commissionCents - debitAds - row.adjustmentsCents - row.attendantWithdrawalFeeCents;
     // Partner ADS are reporting-only. Attendant ADS retain their existing debit. Payouts settle
     // an already accrued commission; subtracting them from profit again would double-count.
-    row.businessProfitCents = row.grossCents - row.gatewayCostCents - row.commissionCents - row.businessWithdrawalFeeCents;
+    row.businessProfitCents = row.grossCents - row.gatewayCostCents - row.commissionCents - (marginsOnSales.get(row.attendantId) ?? 0) - row.businessWithdrawalFeeCents;
+    row.commissionCents += marginsByPartner.get(row.attendantId) ?? 0;
+    row.netCommissionCents = row.commissionCents - debitAds - row.adjustmentsCents - row.attendantWithdrawalFeeCents;
     row.cashMovementCents = row.grossCents - row.gatewayCostCents - debitAds - row.adjustmentsCents - row.paidPayoutNetCents - row.withdrawalGatewayFeeCents;
     if (row.accountKind === 'partner') {
       row.marketing = calculateMarketingSummary(row.commissionCents, row.adsCents, ownAds.get(row.attendantId) ?? 0);

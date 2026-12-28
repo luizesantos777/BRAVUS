@@ -11,8 +11,8 @@ import type { SqlDatabase, SqlValue } from './database.ts';
 
 const compress = promisify(gzip), decompress = promisify(gunzip);
 const MAX_BYTES = 128 * 1024 * 1024;
-const TABLES = ['attendants', 'partner_team_members', 'checkouts', 'schema_migrations', 'batches', 'receipts', 'sales', 'costs', 'payouts', 'gateway_withdrawals', 'push_subscriptions', 'admin_push_subscriptions', 'push_server_keys', 'backup_runs', 'audit_events'] as const;
-const TABLES_ADDED_AFTER_FIRST_BACKUP = new Set<string>(['gateway_withdrawals', 'partner_team_members']);
+const TABLES = ['attendants', 'partner_team_members', 'checkouts', 'schema_migrations', 'batches', 'receipts', 'sales', 'partner_team_sales', 'partner_team_refunds', 'costs', 'payouts', 'gateway_withdrawals', 'push_subscriptions', 'admin_push_subscriptions', 'push_server_keys', 'backup_runs', 'audit_events'] as const;
+const TABLES_ADDED_AFTER_FIRST_BACKUP = new Set<string>(['gateway_withdrawals', 'partner_team_members', 'partner_team_sales', 'partner_team_refunds']);
 type EncodedValue = string | number | null | { binary: string };
 interface Archive { format: 'bravus-backup'; version: 1; createdAt: string; backupId?: string; tables: { name: string; columns: string[]; rows: EncodedValue[][] }[] }
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');

@@ -52,7 +52,14 @@ export interface GatewaySyncView {
 }
 export interface AdminDashboard { attendants: AdminAttendant[]; payouts: AdminPayout[]; checkouts: Checkout[]; pendingSalesCount: number; todayAdsCents: number; costs: AdminCost[]; gatewaySync?: GatewaySyncView; gatewayProviders?: AdminGatewayProvider[] }
 export interface Invitation { attendantId: string; accountKind?: AccountKind; name: string; token: string }
-export interface PartnerTeamMember { id: string; name: string; active: boolean }
+export interface AttendantRateInput { commission?: string; fee?: string; fixedFee?: string }
+export interface PartnerTeamMember {
+  id: string;
+  name: string;
+  active: boolean;
+  commissionBps: number;
+  tariff: Pick<PartnerFeeRule, 'feeBps' | 'fixedFeeCents'> | null;
+}
 export interface PartnerTeamRegistration { member: PartnerTeamMember; token: string | null }
 export interface DemoData { version: 1; settlementVersion?: 1; manualPayoutsVersion?: 1; submittedBatches?: Record<string, { hash: string; count: number }>; profile: Profile; sales: Sale[]; payouts: Payout[]; costs: DailyCost[]; receipts: Record<string, ReceiptInput> }
 export const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
@@ -114,6 +121,7 @@ export function accountCheckouts(checkouts: Checkout[], accountKind?: AccountKin
     : checkouts.filter(checkout => checkout.id !== PARTNER_CHECKOUT.id);
   if (accountKind !== 'partner' && !rules.length) return base;
   const tariff = partnerTariffAt(rules, date);
+  if (accountKind !== 'partner' && !tariff.effectiveFrom) return base;
   return base.map(checkout => ({ ...checkout, feeBps: tariff.feeBps, fixedFeeCents: tariff.fixedFeeCents, higherTier: null }));
 }
 export function withdrawalFees(accountKind?: AccountKind) { return accountKind === 'partner' ? { withdrawalFeeCents: 0, gatewayFeeCents: 0 } : { withdrawalFeeCents: ATTENDANT_WITHDRAWAL_FEE_CENTS, gatewayFeeCents: GATEWAY_WITHDRAWAL_FEE_CENTS }; }

@@ -6,7 +6,6 @@ import type { AccountKind, DemoData, PartnerAdsCost, PartnerTeamMember, PartnerT
 import { receiptViewFromBlob, receiptViewFromInput } from './receipts.ts';
 import type { ReceiptView } from './receipts.ts';
 import { isPdfReceipt, RECEIPT_MIMES } from './receipt-types.ts';
-import type { ReferralInviteCreated, ReferralMyView } from './referral-domain.ts';
 import { publicAssetUrl } from './pwa.ts';
 
 export class ApiError extends Error { status: number; constructor(message: string, status = 0) { super(message); this.status = status; } }
@@ -105,18 +104,6 @@ export class PortalClient {
   partnerTeam(): Promise<PartnerTeamMember[]> { return this.request('/partner/team'); }
   createPartnerTeamMember(name: string, requestKey: string): Promise<PartnerTeamRegistration> {
     return this.request('/partner/team', { method: 'POST', body: JSON.stringify({ name }), headers: { 'Idempotency-Key': requestKey } });
-  }
-  async referralsMe(): Promise<ReferralMyView> {
-    if (this.isDemo) return { pilotEnabled: false, invites: [], referrals: [], earnings: [], payouts: [], balances: { retainedCents: 0, availableCents: 0, reservedCents: 0, paidCents: 0, compensateCents: 0, netCreditedCents: 0 }, balanceCents: 0, currentRateBps: null, costFundedBy: 'BRAVUS — margem do produto' };
-    return this.request('/referrals/me');
-  }
-  createReferralInvite(): Promise<ReferralInviteCreated> {
-    if (this.isDemo) return Promise.reject(new ApiError('As indicações ficam disponíveis no acesso por token.'));
-    return this.request('/referrals/invites', { method: 'POST' });
-  }
-  revokeReferralInvite(id: string): Promise<{ revoked: true }> {
-    if (this.isDemo) return Promise.reject(new ApiError('As indicações ficam disponíveis no acesso por token.'));
-    return this.request(`/referrals/invites/${encodeURIComponent(id)}/revoke`, { method: 'POST' });
   }
   async ranking(period: RankingPeriod = 'last30', start = '', end = ''): Promise<RankingEntry[]> {
     this.reloadDemo();

@@ -196,10 +196,6 @@ export function normalizeReferralContact(raw: string): { kind: ReferralContactKi
   return null;
 }
 
-export function referralInviteLink(token: string): string {
-  return `${window.location.origin}/#/indicacao/${token}`;
-}
-
 export function referralInviteStateLabel(state: ReferralInviteState): string {
   return state === 'active' ? 'Ativo' : state === 'used' ? 'Usado' : state === 'revoked' ? 'Revogado' : 'Vencido';
 }

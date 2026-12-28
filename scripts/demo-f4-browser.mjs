@@ -1,9 +1,10 @@
+import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { mkdirSync, readFileSync, existsSync } from 'node:fs';
 
 const BASE = 'http://127.0.0.1:5173';
 const ADMIN_URL = `${BASE}/?aba=indicacoes#/admin`;
-const ANA_URL = `${BASE}/?aba=indicacoes#/atendente/preview_ana_indicacao_2026_0123456789abcdef`;
+const ANA_TOKEN = 'preview_ana_indicacao_2026_0123456789abcdef';
 const KEY = 'fixture_preview_admin_012345678901234567890123456789';
 const REF = 'EXT-DEMO-0001';
 const RECEIPT = 'PIX fictício R$ 20,00';
@@ -71,22 +72,13 @@ await download.saveAs(csvPath);
 const csv = readFileSync(csvPath, 'utf8');
 log(`CSV (${csv.length} bytes): ${JSON.stringify(csv.replace(/^/, '').split('\n').filter(Boolean))}`);
 
-// ---- 5. Portal da Ana → Minhas indicações ----
-log('goto Ana portal');
-await page.goto(ANA_URL, { waitUntil: 'domcontentloaded' });
-await page.getByRole('heading', { name: 'MINHAS INDICAÇÕES' }).waitFor({ timeout: 30_000 });
-await page.waitForTimeout(3000);
-const portalBody = (await page.locator('section.panel').filter({ has: page.getByRole('heading', { name: 'MINHAS INDICAÇÕES' }) }).first().innerText()).replace(/\s+/g, ' ').trim();
-log('portal panel text: ' + portalBody.slice(0, 700));
-await page.getByText('Histórico de comissões e pagamentos', { exact: true }).click();
-await page.getByRole('heading', { name: 'Meus repasses' }).waitFor({ timeout: 20_000 });
-await page.waitForTimeout(800);
-const anaPaidCard = page.locator('.referral-balance-card').filter({ hasText: 'Pago' }).locator('strong').innerText();
-const anaPayoutRow = page.locator('tr').filter({ hasText: REF }).first();
-const anaPayout = (await anaPayoutRow.innerText()).replace(/\s+/g, ' ').trim();
-log(`Ana (portal) Pago: ${(await anaPaidCard).trim()}`);
-log(`Ana (portal) repasse: ${anaPayout}`);
-await shot('04-ana-minhas-indicacoes');
+// ---- 5. Confere saldo e referência no extrato da participante pela API ----
+const response = await ctx.request.get(`${BASE}/api/referrals/me`, { headers: { Authorization: `Bearer ${ANA_TOKEN}` } });
+assert.equal(response.status(), 200);
+const ana = await response.json();
+assert.equal(ana.balances.paidCents, 2000);
+assert.ok(ana.payouts.some(item => item.externalReference === REF && item.state === 'confirmed'));
+log(`Ana (API) Pago: ${ana.balances.paidCents}¢`);
 
 await browser.close();
 log('done');

@@ -1,7 +1,6 @@
 import { demoAdminRequest } from './demo-admin.ts';
 import { readDemoData } from './demo-store.ts';
 import { ApiError } from './client.ts';
-import { publicAssetUrl } from './pwa.ts';
 import type { AccountKind, AdminDashboard, AdminSalesPage, CheckoutDomain, CheckoutTierInput, DailyCost, GatewayProviderId, Invitation, SaleStatus } from './domain.ts';
 import { financialCsv } from './admin-domain.ts';
 import type { AuditPage, BackupRecord, BackupStatus, FinancialReport } from './admin-domain.ts';
@@ -116,10 +115,4 @@ function saveFile(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob), link = document.createElement('a');
   link.href = url; link.download = filename; document.body.append(link); link.click(); link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-}
-
-export function invitationUrl(token: string, accountKind?: AccountKind) {
-  const url = new URL(publicAssetUrl(accountKind === 'partner' ? 'parceiro.html' : ''));
-  url.search = ''; url.hash = `/atendente/${token}`;
-  return url.href;
 }

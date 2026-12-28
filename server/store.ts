@@ -10,6 +10,7 @@ import type { SqlDatabase, SqlValue, TursoConnection } from './database.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { accountCheckouts, allocatedSaleFee, partnerTariffAt, defaultCheckoutDomain, isGatewayProviderId, PARTNER_CHECKOUT, withdrawalFees, amountToCents, businessToday, calculateFinance, calculateMarketing, checkoutFee, checkoutTariffFee, BUCKPAY_TARIFF, CHECKOUT_PIX_TARIFF, DEFAULT_SALE_ALERT, DEFAULT_COMMISSION_BPS, ATTENDANT_WITHDRAWAL_FEE_CENTS, inPeriod, money, MANUAL_PIX_TARIFF, MAX_RECEIPT_BYTES, percentageToBps, saleEarnings, validateProfile, validateSaleCancellation, validateSaleReview, validatePayoutAmount, validDate } from '../src/domain.ts';
 import type { AccountKind, AdminAttendant, AdminCost, AdminDashboard, AdminSale, AdminSalesPage, AdminPayout, Checkout, CheckoutDomain, DailyCost, GatewayProviderId, GatewaySyncView, Invitation, PartnerAdsCost, PartnerFeeRule, Period, Portal, Profile, Payout, RankingEntry, ReceiptInput, Sale, SaleBatch } from '../src/domain.ts';
+import type { PartnerTeamMember, PartnerTeamRegistration } from '../src/domain.ts';
 import type { AuditAction, AuditValues } from '../src/admin-domain.ts';
 import { appendAudit, controlsSchema } from './controls-schema.ts';
 import { exclusiveCheckoutId, isExclusiveCheckout, PARTNER_GATEWAY_SEED } from './partner-checkouts.ts';
@@ -44,7 +45,10 @@ function referralRuleFromRow(row: Record<string, unknown>): ReferralRuleView {
 }
 // Used in both the dashboard and the deletion transaction. Any record protects history,
 // even a rejected sale, a cancelled payout, a zero cost or a submitted batch without sales.
-const accountHistorySql = ['sales', 'costs', 'payouts', 'batches', 'receipts'].map(table => `EXISTS (SELECT 1 FROM ${table} WHERE attendant_id = a.id)`).join(' OR ');
+const accountHistorySql = [
+  ...['sales', 'costs', 'payouts', 'batches', 'receipts'].map(table => `EXISTS (SELECT 1 FROM ${table} WHERE attendant_id = a.id)`),
+  'EXISTS (SELECT 1 FROM partner_team_members WHERE partner_id = a.id)',
+].join(' OR ');
 // Referral records protect history too (escopo §4): invites, links and created accounts.
 const referralHistorySql = `(EXISTS (SELECT 1 FROM referral_invites WHERE referrer_id = a.id) OR EXISTS (SELECT 1 FROM referrals WHERE referrer_id = a.id OR invitee_id = a.id) OR EXISTS (SELECT 1 FROM referral_applications WHERE account_id = a.id))`;
 interface AttendantRow { partner_fee_rules: string; id: string; name: string; account_kind: AccountKind; checkout_domain: CheckoutDomain | null; gateway_provider: GatewayProviderId | null; email: string; phone: string; pix_type: Profile['pixType']; pix_key: string; pix_owner: string; commission_bps: number; photo_url: string; sale_alert_template: string }
@@ -162,6 +166,14 @@ export class PortalStore {
       if (!profileColumns.has('checkout_domain')) await store.sql.exec("ALTER TABLE attendants ADD COLUMN checkout_domain TEXT CHECK(checkout_domain IS NULL OR checkout_domain IN ('bravus','biotwo','raizbruta'))");
       if (!profileColumns.has('gateway_provider_extension')) await store.sql.exec("ALTER TABLE attendants ADD COLUMN gateway_provider_extension TEXT CHECK(gateway_provider_extension IS NULL OR gateway_provider_extension = 'horizon')");
       if (!profileColumns.has('gateway_provider')) await store.sql.exec("ALTER TABLE attendants ADD COLUMN gateway_provider TEXT CHECK(gateway_provider IS NULL OR gateway_provider IN ('gestao','poseidon','beehive'))");
+      await store.sql.exec(`CREATE TABLE IF NOT EXISTS partner_team_members (
+        attendant_id TEXT PRIMARY KEY NOT NULL REFERENCES attendants(id) ON DELETE CASCADE,
+        partner_id TEXT NOT NULL REFERENCES attendants(id),
+        request_key TEXT NOT NULL,
+        registered_name TEXT NOT NULL,
+        CHECK (attendant_id <> partner_id),
+        UNIQUE (partner_id, request_key)
+      );`);
       (await store.sql.exec('CREATE TABLE IF NOT EXISTS push_subscriptions (endpoint_hash TEXT PRIMARY KEY, attendant_id TEXT NOT NULL REFERENCES attendants(id), subscription TEXT NOT NULL)'));
       (await store.sql.exec('CREATE TABLE IF NOT EXISTS admin_push_subscriptions (endpoint_hash TEXT PRIMARY KEY, admin_scope TEXT NOT NULL, subscription TEXT NOT NULL)'));
       // Sistema de Indicação BRAVUS (escopo §4): additive, repeatable tables.
@@ -525,7 +537,7 @@ export class PortalStore {
       const before = await store.sql.prepare(`SELECT name, active, account_kind, (((${accountHistorySql}) OR ${referralHistorySql})) AS hasHistory FROM attendants a WHERE id = ?`).get(id);
       if (!before) throw new PortalError(404, 'Cadastro não encontrado.');
       if (before.active !== 0) throw new PortalError(409, 'Revogue o acesso antes de excluir o cadastro.');
-      if (before.hasHistory) throw new PortalError(409, 'Este cadastro possui vendas, custos, repasses, comprovantes ou indicações. A exclusão não é permitida para preservar o histórico.');
+      if (before.hasHistory) throw new PortalError(409, 'Este cadastro possui vendas, custos, repasses, comprovantes, indicações ou atendentes vinculados. A exclusão não é permitida para preservar o histórico.');
       await store.sql.prepare('DELETE FROM push_subscriptions WHERE attendant_id = ?').run(id);
       await store.sql.prepare('DELETE FROM attendants WHERE id = ? AND active = 0').run(id);
       await store.sql.prepare('DELETE FROM checkouts WHERE id = ? AND NOT EXISTS (SELECT 1 FROM sales WHERE checkout_id = checkouts.id)').run(exclusiveCheckoutId(id));
@@ -680,6 +692,37 @@ export class PortalStore {
   }
   async createPartner(name: string, providedToken?: string, actor = systemActor) {
     return this.createAttendant(name, 10000, providedToken, actor, 'partner');
+  }
+  private async teamPartner(auth: Authenticated): Promise<AuditActor> {
+    const row = await this.sql.prepare("SELECT name FROM attendants WHERE id = ? AND active = 1 AND account_kind = 'partner'").get(auth.id);
+    if (!row) throw new PortalError(403, 'A gestão da equipe é exclusiva de parceiros ativos.');
+    return { id: auth.id, name: String(row.name) };
+  }
+  async partnerTeam(auth: Authenticated): Promise<PartnerTeamMember[]> {
+    const partner = await this.teamPartner(auth);
+    const rows = await this.sql.prepare(`SELECT a.id, a.name, a.active FROM partner_team_members m
+      JOIN attendants a ON a.id = m.attendant_id WHERE m.partner_id = ?
+      ORDER BY a.created_at DESC, a.id`).all(partner.id);
+    return rows.map(row => ({ id: String(row.id), name: String(row.name), active: row.active === 1 }));
+  }
+  async createPartnerTeamMember(auth: Authenticated, input: unknown, requestKey: string): Promise<PartnerTeamRegistration> {
+    const data = this.adminFields(input);
+    const name = typeof data.name === 'string' ? data.name.trim() : '';
+    if (!name || name.length > 120) invalid('Informe o nome do atendente com até 120 caracteres.');
+    if (!/^[A-Za-z0-9_-]{12,100}$/.test(requestKey)) invalid('Identificador de cadastro inválido. Atualize a página e tente novamente.');
+    return this.withTransaction(async store => {
+      const partner = await store.teamPartner(auth);
+      const previous = await store.sql.prepare(`SELECT m.registered_name, a.id, a.name, a.active FROM partner_team_members m
+        JOIN attendants a ON a.id = m.attendant_id WHERE m.partner_id = ? AND m.request_key = ?`).get(partner.id, requestKey);
+      if (previous) {
+        if (previous.registered_name !== name) throw new PortalError(409, 'Este envio já foi usado para cadastrar outro atendente.');
+        return { member: { id: String(previous.id), name: String(previous.name), active: previous.active === 1 }, token: null };
+      }
+      const token = 'atd_' + randomBytes(32).toString('base64url');
+      const { id } = await store.insertAttendant(store, name, DEFAULT_COMMISSION_BPS, token, partner, 'attendant');
+      await store.sql.prepare('INSERT INTO partner_team_members (attendant_id, partner_id, request_key, registered_name) VALUES (?, ?, ?, ?)').run(id, partner.id, requestKey, name);
+      return { member: { id, name, active: true }, token };
+    });
   }
   async authenticate(token: string): Promise<Authenticated> {
     if (!/^[A-Za-z0-9_-]{12,160}$/.test(token)) throw new PortalError(401, 'Atendente não encontrado pelo token informado.');

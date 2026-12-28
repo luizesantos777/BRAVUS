@@ -2,13 +2,19 @@ import { readDemoData, writeDemoData } from './demo-store.ts';
 import { inRankingRange, rankingRange } from './ranking-domain.ts';
 import type { RankingPeriod } from './ranking-domain.ts';
 import { amountToCents, businessToday, checkoutFee, splitGatewayFee, demoInitial, demoPortal, MAX_RECEIPT_BYTES, validateAvatar, validateProfile, validDate } from './domain.ts';
-import type { DemoData, PartnerAdsCost, Period, Portal, Profile, RankingEntry, Sale, SaleBatch } from './domain.ts';
+import type { AccountKind, DemoData, PartnerAdsCost, PartnerTeamMember, PartnerTeamRegistration, Period, Portal, Profile, RankingEntry, Sale, SaleBatch } from './domain.ts';
 import { receiptViewFromBlob, receiptViewFromInput } from './receipts.ts';
 import type { ReceiptView } from './receipts.ts';
 import { isPdfReceipt, RECEIPT_MIMES } from './receipt-types.ts';
 import type { ReferralInviteCreated, ReferralMyView } from './referral-domain.ts';
+import { publicAssetUrl } from './pwa.ts';
 
 export class ApiError extends Error { status: number; constructor(message: string, status = 0) { super(message); this.status = status; } }
+export function invitationUrl(token: string, accountKind?: AccountKind) {
+  const url = new URL(publicAssetUrl(accountKind === 'partner' ? 'parceiro.html' : ''));
+  url.search = ''; url.hash = `/atendente/${token}`;
+  return url.href;
+}
 export function currentToken() {
   const match = window.location.hash.match(/^#\/atendente\/([A-Za-z0-9_-]{1,160})\/?$/) ?? window.location.pathname.match(/\/atendente\/([A-Za-z0-9_-]{1,160})\/?$/);
   // A malformed individual link must fail authentication, never silently save in the demo.
@@ -96,6 +102,10 @@ export class PortalClient {
   }
   partnerAds(date: string) { return this.request<PartnerAdsCost>(`/partner/ads?date=${encodeURIComponent(date)}`); }
   savePartnerAds(date: string, ads: string) { return this.request<PartnerAdsCost>('/partner/ads', { method: 'POST', body: JSON.stringify({ date, ads }) }); }
+  partnerTeam(): Promise<PartnerTeamMember[]> { return this.request('/partner/team'); }
+  createPartnerTeamMember(name: string, requestKey: string): Promise<PartnerTeamRegistration> {
+    return this.request('/partner/team', { method: 'POST', body: JSON.stringify({ name }), headers: { 'Idempotency-Key': requestKey } });
+  }
   async referralsMe(): Promise<ReferralMyView> {
     if (this.isDemo) return { pilotEnabled: false, invites: [], referrals: [], earnings: [], payouts: [], balances: { retainedCents: 0, availableCents: 0, reservedCents: 0, paidCents: 0, compensateCents: 0, netCreditedCents: 0 }, balanceCents: 0, currentRateBps: null, costFundedBy: 'BRAVUS — margem do produto' };
     return this.request('/referrals/me');

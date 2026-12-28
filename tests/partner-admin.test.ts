@@ -6,6 +6,7 @@ import { createClient } from '@libsql/client';
 import { PortalStore } from '../server/store.ts';
 import { libsqlDatabase } from '../server/turso-database.ts';
 import { createPortalServer } from '../server/http.ts';
+import { createArchive, restoreArchive } from '../server/backups.ts';
 import { readFinancialReport } from '../server/admin-controls.ts';
 import { financialCsv } from '../src/admin-domain.ts';
 import { businessToday } from '../src/domain.ts';
@@ -77,4 +78,65 @@ test('lucro inclui ADS antigos além da paginação; a conta do parceiro não ac
   assert.deepEqual(dashboard.attendants[0].marketing, (await store.portal(auth, 'all')).marketing);
   for (const path of ['/api/admin/dashboard', '/api/admin/sales?status=all', `/api/admin/reports/financial?start=${today}&end=${today}`]) assert.equal((await call(path, token)).status, 401);
   assert.ok(!JSON.stringify(dashboard).includes(token));
+});
+
+for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: parceiro cadastra e lê somente sua equipe, com repetição segura e vínculo no backup`, async t => {
+  const store = await (driver === 'sqlite' ? PortalStore.open(':memory:') : PortalStore.open(libsqlDatabase(createClient({ url: 'file::memory:', intMode: 'number' }))));
+  const server = createPortalServer(store, { adminKey: key });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    store.close();
+  });
+  const partner = await store.createPartner('Parceiro da equipe');
+  const otherPartner = await store.createPartner('Outro parceiro');
+  const attendant = await store.createAttendant('Atendente sem equipe', 5000);
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const path = '/api/partner/team';
+  const requestKey = 'team-registration-fixture-01';
+  const call = (credential: string, route: string, payload?: Record<string, unknown>) => fetch(base + route, {
+    method: payload ? 'POST' : 'GET',
+    headers: { Authorization: `Bearer ${credential}`, ...(payload ? { 'Content-Type': 'application/json', 'Idempotency-Key': requestKey } : {}) },
+    body: payload ? JSON.stringify(payload) : undefined,
+  });
+  assert.equal((await call(attendant.token, path)).status, 403);
+  assert.equal((await call(attendant.token, path, { name: 'Sem permissão' })).status, 403);
+  assert.equal((await call(partner.token, '/api/admin/dashboard')).status, 401);
+
+  const payload = { name: 'Ana da equipe', partnerId: otherPartner.id, accountKind: 'partner', commission: '100' };
+  const attempts = await Promise.all([call(partner.token, path, payload), call(partner.token, path, payload)]);
+  assert.deepEqual(attempts.map(response => response.status).sort(), [200, 201]);
+  const first = await attempts.find(response => response.status === 201)!.json();
+  assert.deepEqual(await attempts.find(response => response.status === 200)!.json(), { member: first.member, token: null });
+  assert.equal(first.member.name, payload.name);
+  assert.deepEqual(await (await call(partner.token, path)).json(), [first.member]);
+  assert.deepEqual(await (await call(otherPartner.token, path)).json(), []);
+  assert.equal((await call(partner.token, path, { name: 'Nome diferente' })).status, 409);
+  assert.equal((await call(otherPartner.token, path, { name: 'Próprio atendente' })).status, 201);
+  assert.deepEqual(await (await call(partner.token, path)).json(), [first.member]);
+
+  const portal = await (await call(first.token, '/api/portal')).json();
+  assert.equal(portal.profile.id, first.member.id);
+  assert.equal(portal.profile.accountKind, 'attendant');
+  assert.equal(portal.profile.commissionBps, 5000);
+  assert.equal((await call(first.token, path)).status, 403);
+  const dashboard = await store.adminDashboard();
+  assert.equal(dashboard.attendants.filter(row => row.id === first.member.id).length, 1);
+  assert.equal((await store.sql.prepare("SELECT actor_id FROM audit_events WHERE target_id = ? AND action = 'attendant.created'").get(first.member.id))?.actor_id, partner.id);
+
+  const recovered = await PortalStore.open(':memory:');
+  try {
+    await restoreArchive(await createArchive(store), recovered);
+    assert.deepEqual(await recovered.partnerTeam({ id: partner.id }), [first.member]);
+    assert.equal((await recovered.authenticate(first.token)).id, first.member.id);
+  } finally {
+    recovered.close();
+  }
+
+  await store.setAttendantActive(partner.id, { active: false });
+  assert.equal((await call(partner.token, path)).status, 401);
+  assert.equal((await store.adminDashboard()).attendants.find(row => row.id === partner.id)?.canDelete, false);
+  await assert.rejects(store.deleteRevokedAccount(partner.id), /atendentes vinculados/);
 });

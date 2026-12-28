@@ -52,6 +52,8 @@ export interface GatewaySyncView {
 }
 export interface AdminDashboard { attendants: AdminAttendant[]; payouts: AdminPayout[]; checkouts: Checkout[]; pendingSalesCount: number; todayAdsCents: number; costs: AdminCost[]; gatewaySync?: GatewaySyncView; gatewayProviders?: AdminGatewayProvider[] }
 export interface Invitation { attendantId: string; accountKind?: AccountKind; name: string; token: string }
+export interface PartnerTeamMember { id: string; name: string; active: boolean }
+export interface PartnerTeamRegistration { member: PartnerTeamMember; token: string | null }
 export interface DemoData { version: 1; settlementVersion?: 1; manualPayoutsVersion?: 1; submittedBatches?: Record<string, { hash: string; count: number }>; profile: Profile; sales: Sale[]; payouts: Payout[]; costs: DailyCost[]; receipts: Record<string, ReceiptInput> }
 export const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
 export const MAX_SALE_CENTS = 100_000_000;

@@ -263,6 +263,11 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
         else if (url.pathname === '/api/profile' && request.method === 'PATCH') json(response, 200, (await store.saveProfile(auth, await readJson(request, options.bodyLimit))));
         else if (url.pathname === '/api/partner/ads' && request.method === 'GET') json(response, 200, await store.partnerAds(auth, url.searchParams.get('date') ?? ''));
         else if (url.pathname === '/api/partner/ads' && request.method === 'POST') json(response, 200, await store.savePartnerAds(auth, await readJson(request, options.bodyLimit)));
+        else if (url.pathname === '/api/partner/team' && request.method === 'GET') json(response, 200, await store.partnerTeam(auth));
+        else if (url.pathname === '/api/partner/team' && request.method === 'POST') {
+          const result = await store.createPartnerTeamMember(auth, await readJson(request, 4096), String(request.headers['idempotency-key'] ?? ''));
+          json(response, result.token ? 201 : 200, result);
+        }
         else if (url.pathname === '/api/sales' && request.method === 'POST') {
           if (!manualSalesEnabled) throw new PortalError(410, 'O lançamento manual de vendas foi desativado. As vendas são aprovadas automaticamente pelo checkout.');
           const batch = await readJson(request, options.bodyLimit), result = (await store.recordSales(auth, batch, String(request.headers['idempotency-key'] ?? '')));

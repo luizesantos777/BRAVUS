@@ -16,6 +16,7 @@ export default function PartnerFinancialSummary({ portal }: { portal: Portal }) 
     </div>
     <dl className="finance-breakdown">
       <div><dt>Seu valor nas vendas aprovadas</dt><dd>{money(finance.commissionCents)}</dd></div>
+      {!!finance.teamMarginCents && <div><dt>Margem nas vendas da equipe</dt><dd>{money(finance.teamMarginCents)}</dd></div>}
       <div><dt>PIX já pagos · Todo o histórico</dt><dd>{money(finance.paidPayoutNetCents)}</dd></div>
     </dl>
     <p className="payout-help">O valor registrado para pagamento é enviado no PIX.</p>

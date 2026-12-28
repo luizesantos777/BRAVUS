@@ -3,6 +3,7 @@ import type { AuditEntry, AuditPage } from '../src/admin-domain.ts';
 import type { AdminAttendant, AdminCost, AdminPayout, AdminSale, PartnerAdsCost } from '../src/domain.ts';
 import { PortalError } from './store.ts';
 import type { PortalStore } from './store.ts';
+import { readTeamMarginDays } from './team-margins.ts';
 
 export async function readFinancialReport(store: PortalStore, start: string, end: string, attendantId = '') {
   try { validateDateRange(start, end); } catch (error) { throw new PortalError(400, (error as Error).message); }
@@ -10,15 +11,20 @@ export async function readFinancialReport(store: PortalStore, start: string, end
   return store.sql.transaction(async db => {
     const attendants = await db.prepare('SELECT id, name, account_kind AS accountKind FROM attendants WHERE (? = \'\' OR id = ?)').all(attendantId, attendantId) as unknown as AdminAttendant[];
     if (attendantId && !attendants.length) throw new PortalError(404, 'Atendente não encontrado.');
-    const sales = await db.prepare('SELECT attendant_id AS attendantId, date, status, amount_cents AS amountCents, fee_cents AS feeCents, gateway_cost_cents AS gatewayCostCents, attendant_fee_cents AS attendantFeeCents, commission_bps AS commissionBps, commission_mode AS commissionMode FROM sales WHERE date BETWEEN ? AND ? AND (? = \'\' OR attendant_id = ?)').all(start, end, attendantId, attendantId) as unknown as AdminSale[];
+    const sales = await db.prepare(`SELECT s.attendant_id AS attendantId, s.date, s.status, s.amount_cents AS amountCents,
+      s.fee_cents AS feeCents, s.gateway_cost_cents AS gatewayCostCents, s.attendant_fee_cents AS attendantFeeCents,
+      s.commission_bps AS commissionBps, s.commission_mode AS commissionMode, m.margin_cents AS teamMarginCents
+      FROM sales s LEFT JOIN partner_team_sales m ON m.sale_id = s.id
+      WHERE s.date BETWEEN ? AND ? AND (? = '' OR s.attendant_id = ?)`).all(start, end, attendantId, attendantId) as unknown as (AdminSale & { teamMarginCents: number | null })[];
     const costs = await db.prepare('SELECT attendant_id AS attendantId, date, ads_cents AS adsCents, withdrawal_fee_cents AS withdrawalFeeCents FROM costs WHERE date BETWEEN ? AND ? AND (? = \'\' OR attendant_id = ?)').all(start, end, attendantId, attendantId) as unknown as AdminCost[];
     const payouts = await db.prepare("SELECT attendant_id AS attendantId, status, amount_cents AS amountCents, withdrawal_fee_cents AS withdrawalFeeCents, gateway_fee_cents AS gatewayFeeCents, paid_at AS paidAt, requested_at AS requestedAt FROM payouts WHERE status = 'paid' AND (? = '' OR attendant_id = ?)").all(attendantId, attendantId) as unknown as AdminPayout[];
     const partnerAds = await db.prepare("SELECT attendant_id AS attendantId, date, partner_ads_cents AS adsCents FROM costs WHERE partner_ads_cents > 0 AND date BETWEEN ? AND ? AND (? = '' OR attendant_id = ?)").all(start, end, attendantId, attendantId) as unknown as (PartnerAdsCost & { attendantId: string })[];
+    const teamMargins = await readTeamMarginDays(db, attendantId, start, end);
     // Company transfers have no attendant. Use the full ledger, not the 25-row UI history.
     const gatewayWithdrawals = attendantId ? [] : await db.prepare(
       "SELECT created_at AS createdAt, amount_cents AS amountCents, fee_cents AS feeCents FROM gateway_withdrawals WHERE status = 'paid'"
     ).all() as unknown as { createdAt: string; amountCents: number; feeCents: number | null }[];
-    return financialReport({ attendants, sales, costs, payouts, partnerAds, gatewayWithdrawals }, start, end, attendantId);
+    return financialReport({ attendants, sales, costs, payouts, partnerAds, teamMargins, gatewayWithdrawals }, start, end, attendantId);
   }, 'read');
 }
 

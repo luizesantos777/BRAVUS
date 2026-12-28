@@ -2,7 +2,7 @@ import { readDemoData, writeDemoData } from './demo-store.ts';
 import { inRankingRange, rankingRange } from './ranking-domain.ts';
 import type { RankingPeriod } from './ranking-domain.ts';
 import { amountToCents, businessToday, checkoutFee, splitGatewayFee, demoInitial, demoPortal, MAX_RECEIPT_BYTES, validateAvatar, validateProfile, validDate } from './domain.ts';
-import type { AccountKind, AttendantRateInput, DemoData, PartnerAdsCost, PartnerTeamMember, PartnerTeamRegistration, Period, Portal, Profile, RankingEntry, Sale, SaleBatch } from './domain.ts';
+import type { AccountKind, AttendantRateInput, DemoData, PartnerAdsCost, PartnerTeamMember, PartnerTeamRegistration, PartnerTeamView, Period, Portal, Profile, RankingEntry, Sale, SaleBatch } from './domain.ts';
 import { receiptViewFromBlob, receiptViewFromInput } from './receipts.ts';
 import type { ReceiptView } from './receipts.ts';
 import { isPdfReceipt, RECEIPT_MIMES } from './receipt-types.ts';
@@ -101,7 +101,7 @@ export class PortalClient {
   }
   partnerAds(date: string) { return this.request<PartnerAdsCost>(`/partner/ads?date=${encodeURIComponent(date)}`); }
   savePartnerAds(date: string, ads: string) { return this.request<PartnerAdsCost>('/partner/ads', { method: 'POST', body: JSON.stringify({ date, ads }) }); }
-  partnerTeam(): Promise<PartnerTeamMember[]> { return this.request('/partner/team'); }
+  partnerTeam(): Promise<PartnerTeamView> { return this.request('/partner/team?summary=1'); }
   createPartnerTeamMember(name: string, rates: AttendantRateInput, requestKey: string): Promise<PartnerTeamRegistration> {
     return this.request('/partner/team', { method: 'POST', body: JSON.stringify({ name, ...rates }), headers: { 'Idempotency-Key': requestKey } });
   }

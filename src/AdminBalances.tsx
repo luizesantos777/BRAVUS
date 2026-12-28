@@ -18,6 +18,7 @@ export default function AdminBalances({ attendants, selected, select }: { attend
         <div><dt>Faturamento aprovado</dt><dd>{money(item.finance.grossCents)}</dd><small>{item.finance.count} venda(s) aprovada(s)</small></div>
         <div><dt>{item.accountKind === 'partner' ? 'Valor do parceiro após as taxas de venda' : 'Comissão após taxas das vendas'}</dt><dd>{money(item.finance.commissionCents)}</dd></div>
         {item.accountKind === 'partner' && <>
+          {!!item.finance.teamMarginCents && <div><dt>Margem nas vendas da equipe</dt><dd>{money(item.finance.teamMarginCents)}</dd></div>}
           <div><dt>Taxas das vendas (conforme a data)</dt><dd>{money(item.finance.transactionFeeCents)}</dd></div>
           <div><dt>Custo do gateway Lucro Certo Pay</dt><dd>{item.business ? money(item.business.gatewayCostCents) : '—'}</dd><small>{partnerGatewayCostLabel()}</small></div>
           <div className={item.business && item.business.profitCents < 0 ? 'negative' : 'partner-profit'}><dt>Lucro Lucro Certo Pay nas taxas</dt><dd>{item.business ? money(item.business.profitCents) : '—'}</dd><small>Taxas cobradas nas vendas menos o custo do gateway</small></div>

@@ -30,6 +30,14 @@
 .referral-balance-card>span{font-size:10px;color:#9eab8b;letter-spacing:.3px}
 .referral-balance-card>strong{font-size:18px;font-variant-numeric:tabular-nums;letter-spacing:-.4px;color:#f0f2ed}
 .referral-balance>strong.negative,.referral-balance-card>strong.negative,.money-cell.negative{color:#fb718b}
+.referral-details{margin-top:16px}
+.referral-details>summary{cursor:pointer;font-weight:600}
+.referral-details[open]>summary{margin-bottom:12px}
+.referral-rate-form{display:flex;align-items:flex-end;flex-wrap:wrap;gap:12px}
+.referral-rate-form>.referral-details{flex-basis:100%;margin-top:0}
+.referral-admin-title h1{font-size:18px;margin:0}
+.referral-people table,.admin-shell .referral-people table{min-width:0}
+.referral-people td:first-child{overflow-wrap:anywhere}
 .admin-current-rate{font-size:12px;color:#cdd6c0;margin:6px 0 12px}
 .admin-current-rate>strong{color:#e7c857}
 .dialog-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:14px}

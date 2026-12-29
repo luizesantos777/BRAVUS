@@ -323,8 +323,8 @@ function splitGatewayFee(feeCents) {
 function allocatedSaleFee(feeCents, accountKind) {
   return accountKind === "partner" ? feeCents : splitGatewayFee(feeCents);
 }
-function partnerTariffAt(rules = [], date = businessToday()) {
-  const rule = [...rules].filter((item) => item.effectiveFrom <= date).sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom)).at(-1);
+function partnerTariffAt(rules = [], date = businessToday(), confirmedAt) {
+  const rule = rules.filter((item) => item.effectiveFrom <= date && (!confirmedAt || !item.effectiveAt || item.effectiveAt <= confirmedAt)).sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom) || (a.effectiveAt ?? "").localeCompare(b.effectiveAt ?? "")).at(-1);
   return { feeBps: rule?.feeBps ?? PARTNER_GATEWAY_FEE_BPS, fixedFeeCents: rule?.fixedFeeCents ?? PARTNER_FIXED_FEE_CENTS, effectiveFrom: rule?.effectiveFrom ?? null };
 }
 function accountCheckouts(checkouts, accountKind, rules = [], date = businessToday()) {
@@ -995,8 +995,9 @@ function readAttendantRate(data) {
   }
 }
 function readTeamAttendantRate(data, minimum) {
-  const tariff = data.fee === void 0 ? {} : { fee: data.fee, fixedFee: (minimum.fixedFeeCents / 100).toFixed(2) };
-  const change = readAttendantRate({ commission: data.commission, ...tariff });
+  const percentage = (value) => typeof value === "string" ? value.trim().replace(/\s*%$/, "") : value;
+  const tariff = data.fee === void 0 ? {} : { fee: percentage(data.fee), fixedFee: (minimum.fixedFeeCents / 100).toFixed(2) };
+  const change = readAttendantRate({ commission: percentage(data.commission), ...tariff });
   if (change.tariff && change.tariff.feeBps < minimum.feeBps) {
     invalid(`A taxa do atendente deve ser de pelo menos ${new Intl.NumberFormat("pt-BR").format(minimum.feeBps / 100)}%, o percentual vigente do parceiro.`);
   }
@@ -1405,7 +1406,12 @@ var PortalStore = class _PortalStore {
       }
       const total = Number((await database.prepare("SELECT COUNT(*) AS count FROM sales s " + where).get(...args)).count);
       const gatewayCost = team ? "" : "s.gateway_cost_cents AS gatewayCostCents,";
-      const sales = await database.prepare(`SELECT s.id, s.attendant_id AS attendantId, a.name AS attendantName, a.account_kind AS accountKind, s.date, s.time, s.checkout_id AS checkoutId, s.checkout_name AS checkoutName, s.amount_cents AS amountCents, s.fee_cents AS feeCents, ${gatewayCost} s.attendant_fee_cents AS attendantFeeCents, s.commission_bps AS commissionBps, s.commission_mode AS commissionMode, s.note, s.receipt_id AS receiptId, s.created_at AS createdAt, s.status, s.review_note AS reviewNote, s.reviewed_at AS reviewedAt, (SELECT e.created_at FROM audit_events e WHERE e.target_id = s.id AND e.action = 'sale.cancelled' LIMIT 1) AS cancelledAt FROM sales s JOIN attendants a ON a.id = s.attendant_id ${where} ORDER BY s.created_at DESC, s.id LIMIT ? OFFSET ?`).all(...args, pageSize, (page - 1) * pageSize);
+      const sales = await database.prepare(`SELECT s.id, s.attendant_id AS attendantId, a.name AS attendantName, a.account_kind AS accountKind, s.date, s.time, s.checkout_id AS checkoutId, s.checkout_name AS checkoutName, s.amount_cents AS amountCents, s.fee_cents AS feeCents, ${gatewayCost} s.attendant_fee_cents AS attendantFeeCents, s.commission_bps AS commissionBps, s.commission_mode AS commissionMode, s.note, s.receipt_id AS receiptId, s.created_at AS createdAt, s.status, s.review_note AS reviewNote, s.reviewed_at AS reviewedAt,
+        tariff.team_fee_bps AS teamFeeBps, tariff.team_fixed_fee_cents AS teamFixedFeeCents,
+        (SELECT e.created_at FROM audit_events e WHERE e.target_id = s.id AND e.action = 'sale.cancelled' LIMIT 1) AS cancelledAt
+        FROM sales s JOIN attendants a ON a.id = s.attendant_id
+        LEFT JOIN partner_team_sales tariff ON tariff.sale_id = s.id
+        ${where} ORDER BY s.created_at DESC, s.id LIMIT ? OFFSET ?`).all(...args, pageSize, (page - 1) * pageSize);
       if (sales.length && !team) {
         const matches = await database.prepare(`WITH receipt_matches AS (
           SELECT source.id AS sourceSaleId, related.id, owner.name AS attendantName, related.date, related.time, related.amount_cents AS amountCents, related.status,
@@ -1590,11 +1596,11 @@ var PortalStore = class _PortalStore {
       const owner = await store.teamOwner(id);
       const change = owner ? readTeamAttendantRate({ commission, fee: data.fee }, teamTariffFloor(owner.rules)) : readAttendantRate({ commission, ...tariff });
       if (change.commissionBps === void 0 && !change.tariff) invalid("Informe a comiss\xE3o ou a tarifa da venda (percentual e taxa fixa).");
-      await store.writeAttendantRate(current, change, actor);
+      await store.writeAttendantRate(current, change, actor, !!owner);
       return { saved: true };
     });
   }
-  async writeAttendantRate(current, change, actor) {
+  async writeAttendantRate(current, change, actor, team = false) {
     const id = String(current.id);
     const { commissionBps, tariff } = change;
     if (commissionBps === void 0 && !tariff) invalid("Informe a comiss\xE3o ou a taxa da venda.");
@@ -1606,9 +1612,11 @@ var PortalStore = class _PortalStore {
       after.commissionBps = commissionBps;
     }
     if (tariff) {
-      const effectiveFrom = businessToday();
-      const rules = JSON.parse(before.tariff).filter((rule) => rule.effectiveFrom !== effectiveFrom);
-      rules.push({ effectiveFrom, ...tariff });
+      const now = /* @__PURE__ */ new Date();
+      const effectiveFrom = businessToday(now);
+      const effectiveAt = team ? now.toISOString() : void 0;
+      const rules = JSON.parse(before.tariff).filter((rule) => effectiveAt ? rule.effectiveAt !== effectiveAt : rule.effectiveFrom !== effectiveFrom);
+      rules.push({ effectiveFrom, ...tariff, ...effectiveAt && { effectiveAt } });
       rules.sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
       rulesJson = JSON.stringify(rules);
       await this.sql.prepare("UPDATE attendants SET partner_fee_rules = ? WHERE id = ?").run(rulesJson, id);
@@ -1779,7 +1787,7 @@ var PortalStore = class _PortalStore {
       if (!row) throw new PortalError(404, "Atendente n\xE3o encontrado na sua equipe.");
       const minimum = teamTariffFloor(partner.rules);
       const change = readTeamAttendantRate(data, minimum);
-      return teamMember(await store.writeAttendantRate(row, change, partner), minimum.fixedFeeCents);
+      return teamMember(await store.writeAttendantRate(row, change, partner, true), minimum.fixedFeeCents);
     });
   }
   async createPartnerTeamMember(auth, input, requestKey) {
@@ -1801,7 +1809,7 @@ var PortalStore = class _PortalStore {
       const { id } = await store.insertAttendant(store, name, commissionBps, token, partner, "attendant");
       await store.sql.prepare("INSERT INTO partner_team_members (attendant_id, partner_id, request_key, registered_name) VALUES (?, ?, ?, ?)").run(id, partner.id, requestKey, name);
       const row = { id, name, active: 1, commissionBps, partnerFeeRules: "[]" };
-      return { member: teamMember(tariff ? await store.writeAttendantRate(row, { tariff }, partner) : row, minimum.fixedFeeCents), token };
+      return { member: teamMember(tariff ? await store.writeAttendantRate(row, { tariff }, partner, true) : row, minimum.fixedFeeCents), token };
     });
   }
   async authenticate(token) {
@@ -1906,8 +1914,10 @@ var PortalStore = class _PortalStore {
     let feeCents = sale.feeCents;
     let attendantFeeCents = allocatedSaleFee(feeCents, profile.accountKind);
     const owner = profile.accountKind === "attendant" ? await this.teamOwner(profile.id) : null;
-    const base = owner ? teamTariffFloor(owner.rules, date, sale.provider) : null;
-    const configured = partnerTariffAt(profile.partnerFeeRules, date);
+    const confirmed = owner && sale.confirmedAt ? new Date(sale.confirmedAt) : null;
+    const tariffDate = confirmed ? businessToday(confirmed) : date;
+    const base = owner ? teamTariffFloor(owner.rules, tariffDate, sale.provider) : null;
+    const configured = partnerTariffAt(profile.partnerFeeRules, tariffDate, confirmed?.toISOString());
     const teamTariff = base ? effectiveTeamTariff(base, configured.effectiveFrom ? configured.feeBps : void 0) : null;
     let marginCents = 0;
     if (base && teamTariff) {
@@ -1965,7 +1975,7 @@ var PortalStore = class _PortalStore {
       const receipt = store.receiptInput(sale.receipt);
       const batchId = randomUUID2(), createdAt = (/* @__PURE__ */ new Date()).toISOString();
       await store.sql.prepare("INSERT INTO batches VALUES (?, ?, ?, ?)").run(batchId, profile.id, requestKey, payloadHash);
-      const recorded = await store.insertRecordedSale({ profile, batchId, date: sale.date, time: sale.time, checkout, amountCents: sale.amountCents, feeCents, note: `Pagamento do checkout ${sale.orderId}.`, receipt, createdAt, approved: true, provider: sale.provider, gatewayCostCents: sale.gatewayCostCents ?? partnerGatewayCost(sale.amountCents, store.gatewayConfig?.providers.find((p) => p.id === (sale.provider === "beehive_card" ? "beehive" : sale.provider))?.cost) });
+      const recorded = await store.insertRecordedSale({ profile, batchId, date: sale.date, time: sale.time, checkout, amountCents: sale.amountCents, feeCents, note: `Pagamento do checkout ${sale.orderId}.`, receipt, createdAt, approved: true, provider: sale.provider, confirmedAt: sale.confirmedAt, gatewayCostCents: sale.gatewayCostCents ?? partnerGatewayCost(sale.amountCents, store.gatewayConfig?.providers.find((p) => p.id === (sale.provider === "beehive_card" ? "beehive" : sale.provider))?.cost) });
       const saleId = recorded.id;
       const actor = { id: "checkout-sites", name: "Checkout Lucro Certo Pay" };
       await store.audit(actor, "sales.submitted", batchId, profile.name, null, { count: 1, amountCents: sale.amountCents, date: sale.date });

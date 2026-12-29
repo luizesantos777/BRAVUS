@@ -21,6 +21,46 @@ const key = 'fixture_admin_partner_profit_01234567890123456789';
 const token = 'fixture_partner_profit_01234567890123456789';
 function batch(amount: string, day = today) { return { date: day, sales: [{ amount, time: '12:00', note: '', receipt }] }; }
 
+for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: 25% da equipe prevalecem após a confirmação de um pedido criado no dia anterior`, async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-29T14:00:00.000Z') });
+  const store = await (driver === 'sqlite' ? PortalStore.open(':memory:') : PortalStore.open(libsqlDatabase(createClient({ url: 'file::memory:', intMode: 'number' }))));
+  try {
+    const partner = await store.createPartner('Parceiro teste dos 25%');
+    const auth = { id: partner.id };
+    const { member } = await store.createPartnerTeamMember(auth, { name: 'Atendente de teste', fee: '25%' }, 'fixture-team-rate-effective');
+    assert.deepEqual(member.tariff, { feeBps: 2500, fixedFeeCents: 200 });
+    const order = (confirmedAt?: string, date = '2026-12-28') => ({
+      orderId: randomUUID(), accountId: member.id, amountCents: 10000, provider: 'beehive', date, time: '22:00', confirmedAt, receipt,
+    });
+    const previous = await store.recordCheckoutSale(order('2026-12-29T13:59:00.000Z'));
+    const legacy = await store.recordCheckoutSale(order());
+    t.mock.timers.setTime(Date.parse('2026-12-29T14:10:00.000Z'));
+    const input = order('2026-12-29T14:05:00.000Z');
+    const settled = await store.recordCheckoutSale(input);
+    const { sales } = await store.adminSales('all', member.id, '1', auth);
+    for (const result of [previous, legacy]) assert.equal(sales.find(item => item.id === result.saleId)?.feeCents, 1700);
+    const charged = sales.find(item => item.id === settled.saleId)!;
+    assert.equal(charged.feeCents, 2700);
+    assert.equal(charged.teamFeeBps, 2500);
+    assert.equal(charged.teamFixedFeeCents, 200);
+    assert.equal(saleEarnings(charged), 3150);
+    assert.equal((await store.portal(auth, 'all')).finance.availableCents, 1000);
+
+    await store.setPartnerTeamMemberRate(auth, member.id, { fee: '30%' });
+    t.mock.timers.setTime(Date.parse('2026-12-29T14:20:00.000Z'));
+    const delayed = await store.recordCheckoutSale(order('2026-12-29T14:09:00.000Z'));
+    const newRate = await store.recordCheckoutSale(order('2026-12-29T14:11:00.000Z'));
+    const updated = await store.adminSales('all', member.id, '1', auth);
+    assert.equal(updated.sales.find(item => item.id === delayed.saleId)?.teamFeeBps, 2500);
+    assert.equal(updated.sales.find(item => item.id === newRate.saleId)?.teamFeeBps, 3000);
+    assert.deepEqual(updated.sales.find(item => item.id === settled.saleId), charged);
+    assert.deepEqual(await store.recordCheckoutSale(input), { ...settled, duplicate: true });
+    assert.equal((await store.portal(auth, 'all')).finance.availableCents, 3500);
+  } finally {
+    store.close();
+  }
+});
+
 test('um estorno parcial nunca aumenta a margem por arredondamento', () => {
   assert.equal(teamSaleMarginAfterRefund(5, 1, { feeBps: 1200, fixedFeeCents: 200 }, { feeBps: 2000, fixedFeeCents: 200 }), 0);
 });

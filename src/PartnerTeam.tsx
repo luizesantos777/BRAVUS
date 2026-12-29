@@ -212,7 +212,7 @@ export default function PartnerTeam({ client, notify, onChange, viewBalances, re
           {editing?.member.id === member.id && <form className="admin-form partner-team-rate-editor" onSubmit={saveRates} aria-label={`Editar taxas de ${member.name}`}>
             <fieldset disabled={!!saving}>
               <TeamRateFields values={editing.values} minimum={team.minimum} onChange={values => setEditing({ member, values })} />
-              <p className="section-description">A taxa fixa vem da sua conta. O novo percentual vale para as próximas vendas.</p>
+              <p className="section-description">A taxa fixa vem da sua conta. O novo percentual vale para os pagamentos confirmados após salvar.</p>
               {rateError && <p className="form-error" role="alert">{rateError}</p>}
               <div className="partner-team-actions">
                 <button type="button" className="button secondary" onClick={() => setEditing(null)}>Cancelar</button>

@@ -52,7 +52,7 @@ export interface GatewaySyncView {
 }
 export interface AdminDashboard { attendants: AdminAttendant[]; payouts: AdminPayout[]; checkouts: Checkout[]; pendingSalesCount: number; todayAdsCents: number; costs: AdminCost[]; gatewaySync?: GatewaySyncView; gatewayProviders?: AdminGatewayProvider[] }
 export interface Invitation { attendantId: string; accountKind?: AccountKind; name: string; token: string }
-export interface AttendantRateInput { commission?: string; fee?: string; fixedFee?: string }
+export interface AttendantRateInput { commission?: string; fee?: string }
 export type SaleTariff = Pick<PartnerFeeRule, 'feeBps' | 'fixedFeeCents'>;
 export interface PartnerTeamMember {
   id: string;

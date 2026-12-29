@@ -76,7 +76,7 @@ export default function Admin() {
       setRateCommission((item.commissionBps / 100).toFixed(2));
       const tariff = item.partnerFeeRules?.length ? partnerTariffAt(item.partnerFeeRules, businessToday()) : null;
       setAttendantFee(tariff ? (tariff.feeBps / 100).toFixed(2) : '');
-      setAttendantFixedFee(tariff ? (tariff.fixedFeeCents / 100).toFixed(2) : '');
+      setAttendantFixedFee(item.teamRateMinimum ? (item.teamRateMinimum.fixedFeeCents / 100).toFixed(2) : tariff ? (tariff.fixedFeeCents / 100).toFixed(2) : '');
     }
     setError('');
   }
@@ -178,8 +178,21 @@ export default function Admin() {
     {rateAccount && client && <Modal title={`Alterar taxa · ${rateAccount.name}`} close={() => { if (!busy) setRateAccount(null); }}>
       <p className="dialog-description">A alteração vale para novas vendas a partir de hoje. Vendas já registradas mantêm seus valores e regras.</p>
       {rateAccount.teamRateMinimum && <p className="section-description">Taxa mínima da equipe: {new Intl.NumberFormat('pt-BR').format(rateAccount.teamRateMinimum.feeBps / 100)}% + {money(rateAccount.teamRateMinimum.fixedFeeCents)} por venda. O acréscimo gera margem para o parceiro.</p>}
-      <form className="admin-form" onSubmit={async event => { event.preventDefault(); if (rateAccount.accountKind !== 'partner' && Boolean(attendantFee.trim()) !== Boolean(attendantFixedFee.trim())) { setError('Preencha o percentual e a taxa fixa da venda juntos, ou deixe os dois em branco.'); return; } const rate = rateAccount.accountKind === 'partner' ? { fee: partnerFee, fixedFee: partnerFixedFee } : { commission: rateCommission, ...(attendantFee.trim() || attendantFixedFee.trim() ? { fee: attendantFee, fixedFee: attendantFixedFee } : {}) }; if (await action(() => client.setRate(rateAccount.id, rate), 'Taxa atualizada.')) setRateAccount(null); }}><fieldset disabled={busy}>
-        {rateAccount.accountKind === 'partner' ? <div className="form-grid"><label>Taxa percentual (%)<input required inputMode="decimal" value={partnerFee} onChange={event => setPartnerFee(event.target.value)} /></label><label>Taxa fixa por venda (R$)<input required inputMode="decimal" value={partnerFixedFee} onChange={event => setPartnerFixedFee(event.target.value)} /></label></div> : <div className="form-grid"><label>Comissão do atendente (%)<input required inputMode="decimal" value={rateCommission} onChange={event => setRateCommission(event.target.value)} /></label><label>Taxa percentual da venda (%)<input inputMode="decimal" value={attendantFee} placeholder="em branco = mantém a taxa do checkout" onChange={event => setAttendantFee(event.target.value)} /></label><label>Taxa fixa da venda por venda (R$)<input inputMode="decimal" value={attendantFixedFee} placeholder="em branco = mantém a taxa do checkout" onChange={event => setAttendantFixedFee(event.target.value)} /></label></div>}
+      <form className="admin-form" onSubmit={async event => {
+        event.preventDefault();
+        const teamMinimum = rateAccount.teamRateMinimum;
+        const fee = attendantFee.trim();
+        const fixedFee = attendantFixedFee.trim();
+        if (rateAccount.accountKind !== 'partner' && !teamMinimum && Boolean(fee) !== Boolean(fixedFee)) {
+          setError('Preencha o percentual e a taxa fixa da venda juntos, ou deixe os dois em branco.');
+          return;
+        }
+        const rate = rateAccount.accountKind === 'partner'
+          ? { fee: partnerFee, fixedFee: partnerFixedFee }
+          : { commission: rateCommission, ...(fee ? (teamMinimum ? { fee } : { fee, fixedFee }) : {}) };
+        if (await action(() => client.setRate(rateAccount.id, rate), 'Taxa atualizada.')) setRateAccount(null);
+      }}><fieldset disabled={busy}>
+        {rateAccount.accountKind === 'partner' ? <div className="form-grid"><label>Taxa percentual (%)<input required inputMode="decimal" value={partnerFee} onChange={event => setPartnerFee(event.target.value)} /></label><label>Taxa fixa por venda (R$)<input required inputMode="decimal" value={partnerFixedFee} onChange={event => setPartnerFixedFee(event.target.value)} /></label></div> : <div className="form-grid"><label>Comissão do atendente (%)<input required inputMode="decimal" value={rateCommission} onChange={event => setRateCommission(event.target.value)} /></label><label>Taxa percentual da venda (%)<input inputMode="decimal" value={attendantFee} placeholder={rateAccount.teamRateMinimum ? 'Taxa vigente da equipe' : 'em branco = mantém a taxa do checkout'} onChange={event => setAttendantFee(event.target.value)} /></label><label>Taxa fixa por venda (R$)<input inputMode="decimal" value={attendantFixedFee} readOnly={!!rateAccount.teamRateMinimum} placeholder="em branco = mantém a taxa do checkout" onChange={event => setAttendantFixedFee(event.target.value)} /></label></div>}
         <p className="section-description">{rateAccount.accountKind === 'partner' ? `A nova tarifa entra em vigor em ${new Intl.DateTimeFormat('pt-BR').format(new Date(businessToday() + 'T12:00:00Z'))}.` : 'A comissão é aplicada ao valor bruto de cada nova venda. A tarifa da venda, quando informada, substitui a taxa do checkout nas próximas vendas, preservando o histórico.'}</p>
         <div className="dialog-actions"><button type="button" className="button secondary" onClick={() => setRateAccount(null)}>Cancelar</button><button className="button primary">Salvar taxa</button></div>
       </fieldset></form>

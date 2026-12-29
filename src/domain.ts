@@ -12,7 +12,7 @@ export type SaleStatus = 'pending' | 'approved' | 'rejected';
 export const saleStatusLabels: Record<SaleStatus, string> = { pending: 'Em análise', approved: 'Aprovada', rejected: 'Recusada' };
 export const periodLabels: Record<Period, string> = { today: 'Hoje', yesterday: 'Ontem', week: 'Últimos 7 dias', month: 'Este mês', all: 'Todo o período' };
 export const pixLabels: Record<PixType, string> = { '': 'Selecione o tipo', email: 'E-mail', cpf: 'CPF', cnpj: 'CNPJ', phone: 'Telefone', random: 'Chave aleatória' };
-export interface PartnerFeeRule { effectiveFrom: string; feeBps: number; fixedFeeCents: number }
+export interface PartnerFeeRule { effectiveFrom: string; effectiveAt?: string; feeBps: number; fixedFeeCents: number }
 export interface Profile { historicalTariffCheck?: HistoricalTariffCheck; id: string; accountKind?: AccountKind; checkoutDomain?: CheckoutDomain; gatewayProvider?: GatewayProviderId | null; partnerFeeRules?: PartnerFeeRule[]; name: string; email: string; phone: string; pixType: PixType; pixKey: string; pixOwner: string; commissionBps: number; photoUrl: string; saleAlertTemplate: string }
 export interface CheckoutTier { aboveAmountCents: number; feeBps: number; fixedFeeCents: number }
 export interface CheckoutTierInput { aboveAmount: string; fee: string; fixedFee: string }
@@ -20,7 +20,7 @@ export interface Checkout { id: string; name: string; feeBps: number; fixedFeeCe
 export interface Sale { id: string; date: string; time: string; checkoutId: string; checkoutName: string; amountCents: number; feeCents: number; attendantFeeCents?: number | null; commissionBps: number; commissionMode?: 'net-share' | 'gross-share-less-fees'; note: string; receiptId: string; createdAt: string; status: SaleStatus; reviewNote: string; reviewedAt: string | null; cancelledAt?: string | null }
 export function saleStatusLabel(sale: Pick<Sale, 'status' | 'cancelledAt'>) { return sale.cancelledAt ? 'Cancelada' : saleStatusLabels[sale.status]; }
 export interface ReceiptDuplicates { total: number; matches: (Pick<Sale, 'id' | 'date' | 'time' | 'amountCents' | 'status' | 'cancelledAt'> & { attendantName: string })[] }
-export interface AdminSale extends Sale { attendantId: string; attendantName: string; accountKind?: AccountKind; gatewayCostCents?: number | null; receiptDuplicates?: ReceiptDuplicates }
+export interface AdminSale extends Sale { attendantId: string; attendantName: string; accountKind?: AccountKind; gatewayCostCents?: number | null; teamFeeBps?: number | null; teamFixedFeeCents?: number | null; receiptDuplicates?: ReceiptDuplicates }
 export interface AdminSalesPage { sales: AdminSale[]; total: number; page: number; pageSize: number }
 export interface AdminCost extends DailyCost { attendantId: string; attendantName: string }
 export interface DailyCost { date: string; adsCents: number; withdrawalFeeCents: number }
@@ -110,8 +110,9 @@ export const money = (cents: number) => new Intl.NumberFormat('pt-BR', { style: 
 export function splitGatewayFee(feeCents: number): number { return Math.floor((feeCents * ATTENDANT_GATEWAY_FEE_BPS + 5000) / 10000); }
 /** Partners bear the gateway fee in full and retain the remaining gross amount. */
 export function allocatedSaleFee(feeCents: number, accountKind?: AccountKind): number { return accountKind === 'partner' ? feeCents : splitGatewayFee(feeCents); }
-export function partnerTariffAt(rules: PartnerFeeRule[] = [], date = businessToday()) {
-  const rule = [...rules].filter(item => item.effectiveFrom <= date).sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom)).at(-1);
+export function partnerTariffAt(rules: PartnerFeeRule[] = [], date = businessToday(), confirmedAt?: string) {
+  const rule = rules.filter(item => item.effectiveFrom <= date && (!confirmedAt || !item.effectiveAt || item.effectiveAt <= confirmedAt))
+    .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom) || (a.effectiveAt ?? '').localeCompare(b.effectiveAt ?? '')).at(-1);
   return { feeBps: rule?.feeBps ?? PARTNER_GATEWAY_FEE_BPS, fixedFeeCents: rule?.fixedFeeCents ?? PARTNER_FIXED_FEE_CENTS, effectiveFrom: rule?.effectiveFrom ?? null };
 }
 export function partnerTariffLabel(rules: PartnerFeeRule[] = [], date = businessToday()) {

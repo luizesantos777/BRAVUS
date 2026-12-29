@@ -23,6 +23,7 @@ test('parceiro administra somente seus atendentes no painel da equipe', async ({
   await expect(page.getByRole('heading', { name: 'Administração da equipe', exact: true })).toBeVisible();
   await expect(page.getByLabel('Taxa fixa por venda (R$)', { exact: true })).toHaveAttribute('readonly', '');
   await page.getByLabel('Nome do atendente', { exact: true }).fill('Atendente da minha equipe');
+  await page.getByLabel('Taxa da venda (%)', { exact: true }).fill('25%');
   await page.getByRole('button', { name: 'Cadastrar atendente', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Atendente cadastrado', exact: true })).toBeVisible();
   await expect(page.getByText('Atendente de outra equipe', { exact: true })).toHaveCount(0);
@@ -41,6 +42,7 @@ test('parceiro administra somente seus atendentes no painel da equipe', async ({
   const navigation = page.getByRole('navigation', { name: 'Administração da equipe' });
   await navigation.getByRole('button', { name: 'Vendas', exact: true }).click();
   await expect(page.locator('.review-sale')).toHaveCount(1);
+  await expect(page.locator('.review-sale')).toContainText(/Taxa aplicada ao atendente\s+25%\s*\+\s*R\$\s*2,00/);
   await expect(page.getByRole('combobox', { name: 'Filtrar por atendente' }).locator('option')).toHaveText(['Todos os atendentes', 'Atendente da minha equipe']);
   await page.getByRole('button', { name: 'Ver comprovante', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Comprovante da venda' });

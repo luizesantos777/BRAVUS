@@ -9,6 +9,8 @@ import ReceiptDuplicateWarning from './ReceiptDuplicateWarning.tsx';
 import ReceiptPreview from './ReceiptPreview.tsx';
 import type { ReceiptView } from './receipts.ts';
 
+const tariffPercent = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 2 });
+
 function ReviewModal({ title, close, busy = false, children }: { title: string; close: () => void; busy?: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => { const dialog = ref.current!; dialog.showModal(); return () => dialog.close(); }, []);
@@ -77,6 +79,9 @@ export default function AdminSales({ client, attendants, refreshKey, resetKey = 
     {loading ? <div className="loading-state"><LoaderCircle size={20} className="spin" />Carregando vendas...</div> : loadError && !result ? <p className="section-description">A lista não pôde ser consultada. Tente carregar novamente para conferir as vendas recebidas.</p> : result?.sales.length ? <div className="review-list">{result.sales.map(sale => <article className="review-sale" key={sale.id} data-sale-id={sale.id}>
       <div className="review-sale-heading"><div><strong>{sale.attendantName}</strong><small>{dateLabel(sale.date)} às {sale.time} · {sale.checkoutName}</small></div><span className={`sale-status ${sale.status}`}>{saleStatusLabel(sale)}</span></div>
       <ReceiptDuplicateWarning sale={sale} />
+      {sale.teamFeeBps != null && sale.teamFixedFeeCents != null && <p className="review-note">
+        <strong>Taxa aplicada ao atendente</strong> {tariffPercent.format(sale.teamFeeBps / 100)}% + {money(sale.teamFixedFeeCents)}
+      </p>}
       <SaleValues sale={sale} partner={partnerSale(sale)} team={team} />
       {!team && <p className="review-note">Custo do gateway de {partnerGatewayCostLabel()}. {partnerSale(sale) && <>A diferença entre a taxa registrada nesta venda e esse custo compõe o lucro Lucro Certo Pay nas taxas. O restante da venda fica para o parceiro. </>}Só vendas aprovadas entram no fechamento.</p>}
       {sale.note && <p className="review-note">{sale.note}</p>}{sale.reviewNote && <p className="review-note"><strong>{sale.cancelledAt ? 'Motivo do cancelamento' : sale.status === 'rejected' ? 'Motivo da recusa' : 'Observação da análise'}:</strong> {sale.reviewNote}</p>}

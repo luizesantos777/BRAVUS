@@ -9,13 +9,12 @@ import type { AttendantRateInput, PartnerTeamMember, PartnerTeamRegistration, Pa
 type Notice = { text: string; error?: boolean };
 type RateFields = Required<AttendantRateInput>;
 const numberLabel = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 2 });
-const initialRates: RateFields = { commission: numberLabel.format(DEFAULT_COMMISSION_BPS / 100), fee: '', fixedFee: '' };
+const initialRates: RateFields = { commission: numberLabel.format(DEFAULT_COMMISSION_BPS / 100), fee: '' };
 
 function memberRates(member: PartnerTeamMember): RateFields {
   return {
     commission: numberLabel.format(member.commissionBps / 100),
     fee: member.tariff ? numberLabel.format(member.tariff.feeBps / 100) : '',
-    fixedFee: member.tariff ? (member.tariff.fixedFeeCents / 100).toFixed(2).replace('.', ',') : '',
   };
 }
 
@@ -24,11 +23,10 @@ function tariffLabel(tariff: SaleTariff) {
 }
 
 function rateInput(fields: RateFields, minimum: SaleTariff, previous?: RateFields): AttendantRateInput {
-  const { commission, fee, fixedFee } = fields;
+  const { commission, fee } = fields;
   return {
     ...(commission !== previous?.commission ? { commission } : {}),
-    ...((fee.trim() || fixedFee.trim()) && (fee !== previous?.fee || fixedFee !== previous?.fixedFee)
-      ? { fee: fee.trim() || String(minimum.feeBps / 100), fixedFee: fixedFee.trim() || (minimum.fixedFeeCents / 100).toFixed(2) } : {}),
+    ...(fee !== (previous?.fee ?? '') ? { fee: fee.trim() || String(minimum.feeBps / 100) } : {}),
   };
 }
 
@@ -36,7 +34,7 @@ function TeamRateFields({ values, minimum, onChange }: { values: RateFields; min
   return <div className="partner-team-rates">
     <label>Comissão do atendente (%)<input inputMode="decimal" required value={values.commission} onChange={event => onChange({ ...values, commission: event.target.value })} /></label>
     <label>Taxa da venda (%)<input inputMode="decimal" placeholder={`Mínimo de ${numberLabel.format(minimum.feeBps / 100)}%`} value={values.fee} onChange={event => onChange({ ...values, fee: event.target.value })} /></label>
-    <label>Taxa fixa por venda (R$)<input inputMode="decimal" placeholder={`Mínimo de ${money(minimum.fixedFeeCents)}`} value={values.fixedFee} onChange={event => onChange({ ...values, fixedFee: event.target.value })} /></label>
+    <label>Taxa fixa por venda (R$)<input value={(minimum.fixedFeeCents / 100).toFixed(2).replace('.', ',')} readOnly /></label>
   </div>;
 }
 
@@ -129,7 +127,7 @@ export default function PartnerTeam({ client, notify }: { client: PortalClient; 
         <fieldset disabled={!!saving}>
           <label htmlFor="team-attendant-name">Nome do atendente<input id="team-attendant-name" value={name} onChange={event => setName(event.target.value)} maxLength={120} required /></label>
           <TeamRateFields values={newRates} minimum={team.minimum} onChange={setNewRates} />
-          <p className="section-description">Campos de taxa em branco usam o mínimo. A venda segue a tarifa mínima vigente quando ela for maior que a taxa configurada.</p>
+          <p className="section-description">A taxa fixa vem da tarifa da sua conta. Deixe a taxa percentual em branco para usar o mínimo.</p>
           <button className="button primary" disabled={!name.trim()}><UserPlus size={15} />{saving === 'registration' ? 'Cadastrando…' : 'Cadastrar atendente'}</button>
         </fieldset>
       </form>
@@ -166,7 +164,7 @@ export default function PartnerTeam({ client, notify }: { client: PortalClient; 
           {editing?.member.id === member.id && <form className="admin-form partner-team-rate-editor" onSubmit={saveRates} aria-label={`Editar taxas de ${member.name}`}>
             <fieldset disabled={!!saving}>
               <TeamRateFields values={editing.values} minimum={team.minimum} onChange={values => setEditing({ member, values })} />
-              <p className="section-description">As alterações valem para as próximas vendas. Para cobrar só a sua tarifa, informe os dois valores mínimos.</p>
+              <p className="section-description">A taxa fixa vem da sua conta. O novo percentual vale para as próximas vendas.</p>
               {rateError && <p className="form-error" role="alert">{rateError}</p>}
               <div className="partner-team-actions">
                 <button type="button" className="button secondary" onClick={() => setEditing(null)}>Cancelar</button>

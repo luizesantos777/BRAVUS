@@ -37,6 +37,7 @@
 .partner-team-form>fieldset>label{max-width:360px}
 .partner-team-rates{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:12px;margin:12px 0;max-width:720px}
 .partner-team-rates>label+label{margin-top:0}
+.partner-team-rates input[readonly]{background:var(--panel);color:var(--muted)}
 .partner-team-list-title{margin:20px 0 10px;font-size:14px}
 .partner-team-list{list-style:none;margin:0;padding:0}
 .partner-team-list>li{padding:12px 0;border-top:1px solid var(--border)}

@@ -26,11 +26,8 @@ export function teamTariffFloor(rules: PartnerFeeRule[], date?: string, provider
   return checkoutProviderTariff(tariff, provider, Boolean(effectiveFrom));
 }
 
-export function effectiveTeamTariff(base: SaleTariff, individual?: SaleTariff): SaleTariff {
-  return individual ? {
-    feeBps: Math.max(base.feeBps, individual.feeBps),
-    fixedFeeCents: Math.max(base.fixedFeeCents, individual.fixedFeeCents),
-  } : base;
+export function effectiveTeamTariff(base: SaleTariff, individualFeeBps = base.feeBps): SaleTariff {
+  return { ...base, feeBps: Math.max(base.feeBps, individualFeeBps) };
 }
 
 export function teamSaleMargin(amountCents: number, base: SaleTariff, tariff: SaleTariff) {
@@ -40,7 +37,7 @@ export function teamSaleMargin(amountCents: number, base: SaleTariff, tariff: Sa
 export function teamSaleMarginAfterRefund(amountCents: number, refundedCents: number, base: SaleTariff, tariff: SaleTariff) {
   if (refundedCents >= amountCents) return 0;
   const originalMargin = teamSaleMargin(amountCents, base, tariff);
-  // Round the variable adjustment cumulatively. Only a full refund reverses the fixed markup.
+  // Round the variable adjustment cumulatively. A full refund also reverses any historical fixed markup.
   const reversal = saleTariffAmount(refundedCents, { feeBps: tariff.feeBps - base.feeBps, fixedFeeCents: 0 });
   return Math.max(0, originalMargin - reversal);
 }

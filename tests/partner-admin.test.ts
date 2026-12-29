@@ -22,6 +22,13 @@ test('um estorno parcial nunca aumenta a margem por arredondamento', () => {
   assert.equal(teamSaleMarginAfterRefund(5, 1, { feeBps: 1200, fixedFeeCents: 200 }, { feeBps: 2000, fixedFeeCents: 200 }), 0);
 });
 
+test('estorno de venda histórica preserva a parcela fixa já registrada', () => {
+  const base = { feeBps: 1200, fixedFeeCents: 200 };
+  const historical = { feeBps: 2000, fixedFeeCents: 300 };
+  assert.equal(teamSaleMarginAfterRefund(10000, 5000, base, historical), 500);
+  assert.equal(teamSaleMarginAfterRefund(10000, 10000, base, historical), 0);
+});
+
 for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: admin confere a taxa única e lucro dos parceiros com todos os ADS, períodos e repasses`, async () => {
   const store = await (driver === 'sqlite' ? PortalStore.open(':memory:') : PortalStore.open(libsqlDatabase(createClient({ url: 'file::memory:', intMode: 'number' }))));
   try {
@@ -99,7 +106,7 @@ for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: parceiro ca
   const partner = await store.createPartner('Parceiro da equipe');
   const otherPartner = await store.createPartner('Outro parceiro');
   const attendant = await store.createAttendant('Atendente sem equipe', 5000);
-  await store.adminSetRate(partner.id, { fee: '12', fixedFee: '2' });
+  await store.adminSetRate(partner.id, { fee: '12', fixedFee: '3' });
   const partnerAuth = { id: partner.id };
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const path = '/api/partner/team';
@@ -113,7 +120,7 @@ for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: parceiro ca
   assert.equal((await call(attendant.token, path, { name: 'Sem permissão' })).status, 403);
   assert.equal((await call(partner.token, '/api/admin/dashboard')).status, 401);
 
-  const payload = { name: 'Ana da equipe', partnerId: otherPartner.id, accountKind: 'partner', commission: '60', fee: '20', fixedFee: '3' };
+  const payload = { name: 'Ana da equipe', partnerId: otherPartner.id, accountKind: 'partner', commission: '60', fee: '20', fixedFee: '99' };
   assert.equal((await call(partner.token, path, { ...payload, fee: '11' })).status, 400);
   const attempts = await Promise.all([call(partner.token, path, payload), call(partner.token, path, payload)]);
   assert.deepEqual(attempts.map(response => response.status).sort(), [200, 201]);
@@ -138,19 +145,23 @@ for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: parceiro ca
   assert.equal((await call(first.token, path)).status, 403);
   const dashboard = await store.adminDashboard();
   assert.equal(dashboard.attendants.filter(row => row.id === first.member.id).length, 1);
-  assert.deepEqual(dashboard.attendants.find(row => row.id === first.member.id)?.teamRateMinimum, { feeBps: 1200, fixedFeeCents: 200 });
+  assert.deepEqual(dashboard.attendants.find(row => row.id === first.member.id)?.teamRateMinimum, { feeBps: 1200, fixedFeeCents: 300 });
   assert.equal((await store.sql.prepare("SELECT actor_id FROM audit_events WHERE target_id = ? AND action = 'attendant.created'").get(first.member.id))?.actor_id, partner.id);
 
   const memberId = first.member.id;
   const memberAuth = { id: memberId };
   const ratePath = `${path}/${memberId}/rate`;
-  const newRates = { commission: '45', fee: '18', fixedFee: '2' };
+  const newRates = { commission: '45', fee: '18' };
   assert.equal((await call(otherPartner.token, ratePath, newRates, 'PATCH')).status, 404);
   assert.equal((await call(first.token, ratePath, newRates, 'PATCH')).status, 403);
   assert.equal((await call(partner.token, `${path}/${attendant.id}/rate`, newRates, 'PATCH')).status, 404);
   assert.equal((await call(partner.token, ratePath, { commission: '101' }, 'PATCH')).status, 400);
-  assert.equal((await call(partner.token, ratePath, { fee: '20', fixedFee: '1,99' }, 'PATCH')).status, 400);
-  await assert.rejects(store.adminSetRate(memberId, { fee: '11', fixedFee: '2' }), /pelo menos/);
+  assert.equal((await call(partner.token, ratePath, { fixedFee: '99' }, 'PATCH')).status, 400);
+  await assert.rejects(store.adminSetRate(memberId, { fee: '11', fixedFee: '3' }), /pelo menos/);
+
+  const legacy = JSON.stringify([{ effectiveFrom: today, feeBps: 2000, fixedFeeCents: 900 }]);
+  await store.sql.prepare('UPDATE attendants SET partner_fee_rules = ? WHERE id = ?').run(legacy, memberId);
+  assert.deepEqual(await (await call(partner.token, path)).json(), [first.member]);
 
   async function recordConfirmedSale(date = today, accountId = memberId, orderId = randomUUID()) {
     const sale = await store.recordCheckoutSale({ orderId, accountId, amountCents: 10000, provider: 'beehive', date, time: '12:00', receipt });
@@ -159,20 +170,20 @@ for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: parceiro ca
   const firstOrder = randomUUID();
   const oldSale = await recordConfirmedSale(today, memberId, firstOrder);
   assert.equal(oldSale.feeCents, 2300);
-  assert.equal(saleEarnings(oldSale), 4400);
+  assert.equal(saleEarnings(oldSale), 4450);
   assert.equal((await recordConfirmedSale(today, memberId, firstOrder)).id, oldSale.id);
-  assert.equal((await store.portal(partnerAuth)).finance.availableCents, 900);
-  assert.equal((await readFinancialReport(store, today, today, memberId)).totals.businessProfitCents, 3900);
+  assert.equal((await store.portal(partnerAuth)).finance.availableCents, 800);
+  assert.equal((await readFinancialReport(store, today, today, memberId)).totals.businessProfitCents, 3950);
   assert.equal((await readFinancialReport(store, today, today, partner.id)).totals.businessProfitCents, 0);
-  const rateResponse = await call(partner.token, ratePath, newRates, 'PATCH');
+  const rateResponse = await call(partner.token, ratePath, { ...newRates, fixedFee: '1,99' }, 'PATCH');
   assert.equal(rateResponse.status, 200);
   const updated = await rateResponse.json();
   assert.equal(updated.commissionBps, 4500);
-  assert.deepEqual(updated.tariff, { feeBps: 1800, fixedFeeCents: 200 });
+  assert.deepEqual(updated.tariff, { feeBps: 1800, fixedFeeCents: 300 });
   assert.deepEqual(await (await call(partner.token, path)).json(), [updated]);
   const newSale = await recordConfirmedSale();
-  assert.equal(newSale.feeCents, 2000);
-  assert.equal(saleEarnings(newSale), 3200);
+  assert.equal(newSale.feeCents, 2100);
+  assert.equal(saleEarnings(newSale), 3150);
   assert.deepEqual((await store.sales(memberAuth)).find(row => row.id === oldSale.id), oldSale);
   assert.equal((await recordConfirmedSale(yesterday)).feeCents, 1700);
   const defaultBeehiveSale = await recordConfirmedSale(today, otherMember.id);
@@ -181,32 +192,32 @@ for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: parceiro ca
   assert.equal((await store.sql.prepare("SELECT actor_id FROM audit_events WHERE target_id = ? AND action = 'attendant.rule_updated' ORDER BY created_at DESC LIMIT 1").get(memberId))?.actor_id, partner.id);
 
   const teamView = await (await call(partner.token, path + '?summary=1')).json();
-  assert.deepEqual(teamView.minimum, { feeBps: 1200, fixedFeeCents: 200 });
-  assert.deepEqual(teamView.members, [{ ...updated, marginCents: 1500 }]);
-  assert.equal((await store.adminDashboard()).attendants.find(row => row.id === partner.id)?.finance.availableCents, 1500);
-  assert.equal((await readFinancialReport(store, today, today, partner.id)).totals.netCommissionCents, 1500);
+  assert.deepEqual(teamView.minimum, { feeBps: 1200, fixedFeeCents: 300 });
+  assert.deepEqual(teamView.members, [{ ...updated, marginCents: 1400 }]);
+  assert.equal((await store.adminDashboard()).attendants.find(row => row.id === partner.id)?.finance.availableCents, 1400);
+  assert.equal((await readFinancialReport(store, today, today, partner.id)).totals.netCommissionCents, 1400);
 
-  await store.adminSetRate(partner.id, { fee: '22', fixedFee: '3' });
-  assert.equal((await recordConfirmedSale()).feeCents, 2500);
-  assert.equal((await store.portal(partnerAuth)).finance.availableCents, 1500);
+  await store.adminSetRate(partner.id, { fee: '22', fixedFee: '4' });
+  assert.equal((await recordConfirmedSale()).feeCents, 2600);
+  assert.equal((await store.portal(partnerAuth)).finance.availableCents, 1400);
   const refund = { amount: '50', note: 'Estorno parcial', requestKey: 'team-refund-first' };
   assert.equal((await store.refundSale(oldSale.id, refund)).duplicate, false);
   assert.equal((await store.refundSale(oldSale.id, refund)).duplicate, true);
   await assert.rejects(store.refundSale(oldSale.id, { amount: '60', note: 'Acima da venda' }), /ultrapassar/);
-  assert.equal((await store.portal(partnerAuth)).finance.availableCents, 1100);
+  assert.equal((await store.portal(partnerAuth)).finance.availableCents, 1000);
   await store.cancelSale(newSale.id, { note: 'Venda da equipe cancelada' });
-  assert.equal((await store.portal(partnerAuth)).finance.availableCents, 500);
+  assert.equal((await store.portal(partnerAuth)).finance.availableCents, 400);
   await store.saveProfile(partnerAuth, { name: 'Parceiro da equipe', email: '', phone: '', pixType: 'email', pixKey: 'partner@example.test', pixOwner: 'Parceiro da equipe' });
-  await assert.rejects(store.recordManualPayout({ attendantId: partner.id, amount: '6', note: 'Acima da margem' }, 'team-payout-too-high'), /saldo disponível/);
-  await store.recordManualPayout({ attendantId: partner.id, amount: '5', note: 'Repasse da margem' }, 'team-payout-earned');
+  await assert.rejects(store.recordManualPayout({ attendantId: partner.id, amount: '5', note: 'Acima da margem' }, 'team-payout-too-high'), /saldo disponível/);
+  await store.recordManualPayout({ attendantId: partner.id, amount: '4', note: 'Repasse da margem' }, 'team-payout-earned');
   await store.refundSale(oldSale.id, { amount: '50', note: 'Estorno restante' });
-  assert.equal((await store.portal(partnerAuth)).finance.availableCents, -500);
+  assert.equal((await store.portal(partnerAuth)).finance.availableCents, -400);
 
   const recovered = await PortalStore.open(':memory:');
   try {
     await restoreArchive(await createArchive(store), recovered);
-    assert.deepEqual(await recovered.partnerTeam({ id: partner.id }), [updated]);
-    assert.equal((await recovered.portal(partnerAuth)).finance.availableCents, -500);
+    assert.deepEqual(await recovered.partnerTeam({ id: partner.id }), [{ ...updated, tariff: { feeBps: 1800, fixedFeeCents: 400 } }]);
+    assert.equal((await recovered.portal(partnerAuth)).finance.availableCents, -400);
     assert.equal((await recovered.authenticate(first.token)).id, first.member.id);
   } finally {
     recovered.close();

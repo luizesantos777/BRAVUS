@@ -97,6 +97,7 @@ test('venda do parceiro mostra a taxa uma única vez e usa os rótulos corretos 
   const approve = page.getByRole('dialog', { name: 'Aprovar pendência histórica', exact: true });await expect(approve).toContainText('saldo do parceiro');await expect(approve).not.toContainText('saldo do atendente');await approve.getByRole('button', { name: 'Confirmar aprovação histórica', exact: true }).click();
   await expect(card).toHaveCount(0);await page.getByRole('combobox', { name: 'Situação da venda', exact: true }).selectOption('approved');
   await expect(card.locator('.review-values dt').nth(2)).toHaveText('Valor do parceiro liberado');
+  await expect(card.getByRole('button', { name: 'Estornar', exact: true })).toHaveCount(0);
   await card.getByRole('button', { name: 'Cancelar venda aprovada', exact: true }).click();
   const cancel = page.getByRole('dialog', { name: 'Cancelar venda aprovada', exact: true });await expect(cancel).toContainText('valor do parceiro');await cancel.getByLabel('Motivo do cancelamento', { exact: true }).fill('Cancelamento sintético');await cancel.getByRole('button', { name: 'Confirmar cancelamento da venda', exact: true }).click();
   await page.getByRole('combobox', { name: 'Situação da venda', exact: true }).selectOption('all');await expect(card.locator('.review-values dt').nth(2)).toHaveText('Valor do parceiro cancelado');await expect(card.locator('.sale-status')).toHaveText('Cancelada');

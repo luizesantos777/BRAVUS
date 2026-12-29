@@ -102,7 +102,6 @@ export class AdminClient {
   approveReferral(id: string, input: { accountKind?: AccountKind } = {}) { return this.request<ReferralApproval>(`/referrals/applications/${id}/approve`, 'POST', input); }
   rejectReferral(id: string, reason: string) { return this.request<{ rejected: true }>(`/referrals/applications/${id}/reject`, 'POST', { reason }); }
   publishReferralRule(input: import('./referral-domain.ts').ReferralRuleInput) { return this.request<ReferralRuleState>('/referrals/rules', 'POST', input); }
-  refundSale(id: string, amount: string, note: string) { return this.request<{ refunded: true; duplicate: boolean }>(`/sales/${id}/refund`, 'POST', { amount, note }); }
   reserveReferralPayout(beneficiaryId: string, amount: string, requestKey: string) { return this.request<{ payout: ReferralPayoutView; duplicate: boolean }>('/referrals/payouts', 'POST', { beneficiaryId, amount, requestKey }, 20_000, { 'Idempotency-Key': requestKey }); }
   confirmReferralPayout(id: string, externalReference: string, receiptNote: string, extra?: { responsible?: string; destination?: string; batchId?: string }) { return this.request<{ payout: ReferralPayoutView; duplicate: boolean }>(`/referrals/payouts/${id}/confirm`, 'POST', { externalReference, receiptNote, ...(extra ?? {}) }); }
   cancelReferralPayout(id: string) { return this.request<{ payout: ReferralPayoutView; duplicate: boolean }>(`/referrals/payouts/${id}/cancel`, 'POST'); }

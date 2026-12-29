@@ -44,6 +44,8 @@
 .partner-team-member{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .partner-team-member .section-description{margin:4px 0}
 .partner-team-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.partner-admin-tabs{grid-template-columns:repeat(5,minmax(0,1fr))}
+@media(max-width:600px){.partner-admin-tabs{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .partner-team-rate-editor{padding-top:8px}
 .partner-team-list strong{overflow-wrap:anywhere}
 .partner-team-list .sale-status{flex:none}

@@ -211,7 +211,7 @@ export function inPeriod(date: string, period: Period, today: string) {
   const lower = start.toISOString().slice(0, 10);
   return period === 'yesterday' ? date === lower : date >= lower && date <= today;
 }
-export function calculateFinance(sales: Sale[], costs: DailyCost[], payouts: Payout[], period: Period, today: string, accountKind?: AccountKind, teamMargins: TeamMarginDay[] = []): Finance {
+export function calculateFinance(sales: Sale[], costs: DailyCost[], payouts: (Omit<Payout, 'note'> & { note?: string })[], period: Period, today: string, accountKind?: AccountKind, teamMargins: TeamMarginDay[] = []): Finance {
   const pending = sales.filter(sale => sale.status === 'pending' && inPeriod(sale.date, period, today));
   const rejectedSalesCount = sales.filter(sale => sale.status === 'rejected' && inPeriod(sale.date, period, today)).length;
   sales = sales.filter(sale => !sale.status || sale.status === 'approved');

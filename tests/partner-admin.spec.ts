@@ -4,6 +4,76 @@ import { readFile } from 'node:fs/promises';
 const adminKey = 'fixture_browser_admin_012345678901234567890123456789';
 const admin = { Authorization: `Bearer ${adminKey}` };
 const receipt = { name: 'venda219.png', mime: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9XcAAAAASUVORK5CYII=' };
+
+test('parceiro administra somente seus atendentes no painel da equipe', async ({ page }, info) => {
+  async function createPartner(name: string, label: string) {
+    const token = `fixture_team_admin_${label}_${info.project.name}_01234567890123456789`;
+    const result = await page.request.post('/api/admin/attendants', { headers: admin, data: { name, token, accountKind: 'partner' } });
+    expect(result.status()).toBe(201);
+    return token;
+  }
+  const owner = await createPartner('Parceiro gestor', 'owner');
+  const other = await createPartner('Outro gestor', 'other');
+  const personal = { Authorization: `Bearer ${other}`, 'Idempotency-Key': `fixture_team_other_${info.project.name}` };
+  const outsider = await page.request.post('/api/partner/team', { headers: personal, data: { name: 'Atendente de outra equipe' } });
+  expect(outsider.status()).toBe(201);
+
+  await page.goto(`/#/atendente/${owner}`);
+  await page.getByRole('tab', { name: 'Minha equipe', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Administração da equipe', exact: true })).toBeVisible();
+  await expect(page.getByLabel('Taxa fixa por venda (R$)', { exact: true })).toHaveAttribute('readonly', '');
+  await page.getByLabel('Nome do atendente', { exact: true }).fill('Atendente da minha equipe');
+  await page.getByRole('button', { name: 'Cadastrar atendente', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Atendente cadastrado', exact: true })).toBeVisible();
+  await expect(page.getByText('Atendente de outra equipe', { exact: true })).toHaveCount(0);
+  const link = await page.getByLabel('Link privado do atendente', { exact: true }).inputValue();
+  const staff = { Authorization: `Bearer ${link.split('/').at(-1)}` };
+  const { today } = await (await page.request.get('/api/portal', { headers: staff })).json();
+  const sale = await page.request.post('/api/sales', { headers: { ...staff, 'Idempotency-Key': `fixture_team_admin_staff_sale_${info.project.name}` }, data: {
+    date: today, sales: [{ amount: '219', time: '12:00', checkoutId: 'main', note: '', receipt }],
+  } });
+  expect(sale.status()).toBe(200);
+  const portal = await (await page.request.get('/api/portal', { headers: staff })).json();
+  expect((await page.request.patch(`/api/admin/sales/${portal.sales[0].id}`, { headers: admin, data: { status: 'approved', note: '' } })).status()).toBe(200);
+  expect((await page.request.post(`/api/admin/attendants/${portal.profile.id}/costs`, { headers: admin, data: { date: today, ads: '10', withdrawalFee: '0' } })).status()).toBe(200);
+
+  const navigation = page.getByRole('navigation', { name: 'Administração da equipe' });
+  await navigation.getByRole('button', { name: 'Vendas', exact: true }).click();
+  await expect(page.locator('.review-sale')).toHaveCount(1);
+  await expect(page.getByRole('combobox', { name: 'Filtrar por atendente' }).locator('option')).toHaveText(['Todos os atendentes', 'Atendente da minha equipe']);
+  await page.getByRole('button', { name: 'Ver comprovante', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Comprovante da venda' });
+  await expect(dialog.getByRole('img')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Fechar janela' }).click();
+  await navigation.getByRole('button', { name: 'Custos ADS', exact: true }).click();
+  await page.getByRole('button', { name: 'Atualizar', exact: true }).click();
+  await expect(page.getByRole('row', { name: /Atendente da minha equipe/ })).toContainText('10,00');
+  await navigation.getByRole('button', { name: 'Repasses', exact: true }).click();
+  await expect(page.locator('.attendant-balance')).toHaveCount(1);
+  await navigation.getByRole('button', { name: 'Fechamento', exact: true }).click();
+  await page.getByRole('button', { name: 'Gerar fechamento', exact: true }).click();
+  await expect(page.getByRole('row', { name: /Atendente da minha equipe/ })).toContainText('219,00');
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Exportar CSV', exact: true }).click();
+  const csv = await readFile((await (await download).path())!, 'utf8');
+  expect(csv).toContain('Atendente da minha equipe');
+  expect(csv).not.toContain('Atendente de outra equipe');
+
+  await navigation.getByRole('button', { name: 'Atendentes', exact: true }).click();
+  await page.getByRole('button', { name: 'Editar taxas', exact: true }).click();
+  const editing = page.getByRole('form', { name: 'Editar taxas de Atendente da minha equipe' });
+  await expect(editing.getByLabel('Taxa fixa por venda (R$)', { exact: true })).toHaveAttribute('readonly', '');
+  await editing.getByLabel('Taxa da venda (%)', { exact: true }).fill('35');
+  await editing.getByRole('button', { name: 'Salvar taxas', exact: true }).click();
+  await expect(page.getByText('Taxa e comissão atualizadas.', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+
+  await page.getByRole('button', { name: 'Voltar ao meu portal', exact: true }).click();
+  await expect(page.getByRole('tab', { name: 'Minha equipe', exact: true })).toBeVisible();
+  await page.goto(`/?aba=equipe#/atendente/${owner}`);
+  await expect(page.getByRole('heading', { name: 'Administração da equipe', exact: true })).toBeVisible();
+});
+
 async function fixture(page: Page, info: TestInfo, scenario: string) {
   const name = `Parceiro ${scenario} ${info.project.name}`, token = `fixture_partner_admin_${scenario}_${info.project.name}_01234567890123456789`;
   const response = await page.request.post('/api/admin/attendants', { headers: admin, data: { name, accountKind: 'partner', token } });expect(response.status()).toBe(201);

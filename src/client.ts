@@ -2,11 +2,12 @@ import { readDemoData, writeDemoData } from './demo-store.ts';
 import { inRankingRange, rankingRange } from './ranking-domain.ts';
 import type { RankingPeriod } from './ranking-domain.ts';
 import { amountToCents, businessToday, checkoutFee, splitGatewayFee, demoInitial, demoPortal, MAX_RECEIPT_BYTES, validateAvatar, validateProfile, validDate } from './domain.ts';
-import type { AccountKind, AttendantRateInput, DemoData, PartnerAdsCost, PartnerTeamMember, PartnerTeamRegistration, PartnerTeamView, Period, Portal, Profile, RankingEntry, Sale, SaleBatch } from './domain.ts';
+import type { AccountKind, AdminSalesPage, AttendantRateInput, DemoData, Invitation, PartnerAdsCost, PartnerTeamMember, PartnerTeamRegistration, PartnerTeamView, Period, Portal, Profile, RankingEntry, Sale, SaleBatch } from './domain.ts';
 import { receiptViewFromBlob, receiptViewFromInput } from './receipts.ts';
 import type { ReceiptView } from './receipts.ts';
 import { isPdfReceipt, RECEIPT_MIMES } from './receipt-types.ts';
 import { publicAssetUrl } from './pwa.ts';
+import type { PartnerAdminDashboard, PartnerAdminReport } from './partner-admin-domain.ts';
 
 export class ApiError extends Error { status: number; constructor(message: string, status = 0) { super(message); this.status = status; } }
 export function invitationUrl(token: string, accountKind?: AccountKind) {
@@ -108,6 +109,20 @@ export class PortalClient {
   updatePartnerTeamRate(id: string, rates: AttendantRateInput): Promise<PartnerTeamMember> {
     return this.request(`/partner/team/${encodeURIComponent(id)}/rate`, { method: 'PATCH', body: JSON.stringify(rates) });
   }
+  teamAdminDashboard(): Promise<PartnerAdminDashboard> { return this.request('/partner/team/admin/dashboard'); }
+  teamAdminSales(status: string, attendantId: string, page: number): Promise<AdminSalesPage> {
+    return this.request(`/partner/team/admin/sales?${new URLSearchParams({ status, attendantId, page: String(page) })}`);
+  }
+  teamAdminReport(start: string, end: string, attendantId: string): Promise<PartnerAdminReport> {
+    return this.request(`/partner/team/admin/reports?${new URLSearchParams({ start, end, attendantId })}`);
+  }
+  teamAdminReceipt(id: string): Promise<ReceiptView> { return this.fetchReceipt(`/partner/team/admin/receipts/${encodeURIComponent(id)}`); }
+  setTeamMemberActive(id: string, active: boolean) {
+    return this.request(`/partner/team/admin/members/${encodeURIComponent(id)}/access`, { method: 'PATCH', body: JSON.stringify({ active }) });
+  }
+  renewTeamMemberLink(id: string): Promise<Invitation> {
+    return this.request(`/partner/team/admin/members/${encodeURIComponent(id)}/token`, { method: 'POST' });
+  }
   async ranking(period: RankingPeriod = 'last30', start = '', end = ''): Promise<RankingEntry[]> {
     this.reloadDemo();
     const range = rankingRange(period, businessToday(), start, end), query = new URLSearchParams({ period });
@@ -126,8 +141,11 @@ export class PortalClient {
       if (!receipt) throw new ApiError('Comprovante não encontrado.');
       return receiptViewFromInput(receipt);
     }
+    return this.fetchReceipt(`/receipts/${encodeURIComponent(id)}`);
+  }
+  private async fetchReceipt(path: string): Promise<ReceiptView> {
     try {
-      const response = await fetch(`${this.base}/receipts/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${this.token}` } });
+      const response = await fetch(this.base + path, { headers: { Authorization: `Bearer ${this.token}` } });
       if (!response.ok) throw new Error();
       return receiptViewFromBlob(await response.blob());
     } catch { throw new ApiError('Não foi possível abrir este comprovante.'); }

@@ -7,7 +7,7 @@ import { receiptViewFromBlob, receiptViewFromInput } from './receipts.ts';
 import type { ReceiptView } from './receipts.ts';
 import { isPdfReceipt, RECEIPT_MIMES } from './receipt-types.ts';
 import { publicAssetUrl } from './pwa.ts';
-import type { PartnerAdminDashboard, PartnerAdminReport } from './partner-admin-domain.ts';
+import type { PartnerAdminDashboard, PartnerAdminPixDestination, PartnerAdminReport } from './partner-admin-domain.ts';
 
 export class ApiError extends Error { status: number; constructor(message: string, status = 0) { super(message); this.status = status; } }
 export function invitationUrl(token: string, accountKind?: AccountKind) {
@@ -117,6 +117,12 @@ export class PortalClient {
     return this.request(`/partner/team/admin/reports?${new URLSearchParams({ start, end, attendantId })}`);
   }
   teamAdminReceipt(id: string): Promise<ReceiptView> { return this.fetchReceipt(`/partner/team/admin/receipts/${encodeURIComponent(id)}`); }
+  teamMemberPix(id: string): Promise<PartnerAdminPixDestination | null> {
+    return this.request(`/partner/team/admin/members/${encodeURIComponent(id)}/pix`);
+  }
+  recordTeamPayout(input: { attendantId: string; amount: string; note: string; destinationVersion: string }, requestKey: string): Promise<{ id: string; duplicate: boolean }> {
+    return this.request('/partner/team/admin/payouts', { method: 'POST', body: JSON.stringify(input), headers: { 'Idempotency-Key': requestKey } });
+  }
   setTeamMemberActive(id: string, active: boolean) {
     return this.request(`/partner/team/admin/members/${encodeURIComponent(id)}/access`, { method: 'PATCH', body: JSON.stringify({ active }) });
   }

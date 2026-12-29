@@ -265,7 +265,7 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
         else if (url.pathname === '/api/partner/ads' && request.method === 'POST') json(response, 200, await store.savePartnerAds(auth, await readJson(request, options.bodyLimit)));
         else if (url.pathname.startsWith('/api/partner/team/admin/')) {
           const path = url.pathname.slice('/api/partner/team/admin/'.length);
-          const access = path.match(/^members\/([a-f0-9-]{36})\/(access|token)$/);
+          const member = path.match(/^members\/([a-f0-9-]{36})\/(access|token|pix)$/);
           const receiptRoute = path.match(/^receipts\/([a-f0-9-]{36})$/);
           const attendantId = url.searchParams.get('attendantId') ?? '';
           if (path === 'dashboard' && request.method === 'GET') json(response, 200, await store.partnerAdminDashboard(auth));
@@ -277,11 +277,16 @@ export function createPortalHandler(store: PortalStore, options: PortalHttpOptio
             const receipt = await store.partnerTeamReceipt(auth, receiptRoute[1]);
             response.writeHead(200, { 'Content-Type': receipt.mime, 'Content-Length': receipt.bytes.byteLength, 'Cache-Control': 'private, no-store', 'Content-Disposition': `inline; filename="comprovante.${receiptExtension(receipt.mime)}"` }); response.end(receipt.bytes);
           }
-          else if (access?.[2] === 'access' && request.method === 'PATCH') {
-            await store.setAttendantActive(access[1], await readJson(request, 4096), undefined, auth);
+          else if (path === 'payouts' && request.method === 'POST') {
+            const payout = await store.recordManualPayout(await readJson(request, 4096), String(request.headers['idempotency-key'] ?? ''), undefined, auth);
+            json(response, payout.duplicate ? 200 : 201, payout);
+          }
+          else if (member?.[2] === 'pix' && request.method === 'GET') json(response, 200, await store.partnerTeamPix(auth, member[1]));
+          else if (member?.[2] === 'access' && request.method === 'PATCH') {
+            await store.setAttendantActive(member[1], await readJson(request, 4096), undefined, auth);
             json(response, 200, { saved: true });
           }
-          else if (access?.[2] === 'token' && request.method === 'POST') json(response, 200, await store.rotateToken(access[1], undefined, auth));
+          else if (member?.[2] === 'token' && request.method === 'POST') json(response, 200, await store.rotateToken(member[1], undefined, auth));
           else throw new PortalError(404, 'Recurso da equipe não encontrado.');
         }
         else if (url.pathname === '/api/partner/team' && request.method === 'GET') {

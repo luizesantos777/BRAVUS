@@ -110,6 +110,8 @@ interface RecordedSale {
 }
 const approvalNote = 'Pagamento confirmado automaticamente pelo checkout.';
 const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex');
+const payoutDestinationVersion = (type: string, key: string, owner: string) =>
+  createHash('sha256').update(JSON.stringify([type, key, owner])).digest('hex');
 const invalid = (message: string): never => { throw new PortalError(400, message); };
 
 export class PortalStore {
@@ -775,6 +777,14 @@ export class PortalStore {
     if (!member) throw new PortalError(404, 'Atendente não encontrado na sua equipe.');
     return partner;
   }
+  async partnerTeamPix(auth: Authenticated, id: string) {
+    return this.sql.transaction(async db => {
+      const store = new PortalStore(db);
+      await store.requireTeamMember(auth, id);
+      const { pixType, pixKey, pixOwner } = await store.profile({ id });
+      return pixKey && pixOwner ? { pixType, pixKey, pixOwner, version: payoutDestinationVersion(pixType, pixKey, pixOwner) } : null;
+    }, 'read');
+  }
   async partnerAdminDashboard(auth: Authenticated) {
     return this.sql.transaction(async db => {
       const partner = await new PortalStore(db).teamPartner(auth);
@@ -1125,29 +1135,38 @@ export class PortalStore {
     await store.audit(actor, status === 'paid' ? 'payout.paid' : 'payout.cancelled', id, String(before!.name), { status: String(before!.status), amountCents: Number(before!.amount_cents), withdrawalFeeCents: Number(before!.withdrawal_fee_cents), gatewayFeeCents: Number(before!.gateway_fee_cents), note: String(before!.note) }, { status, amountCents: Number(before!.amount_cents), withdrawalFeeCents: status === 'paid' ? fees.withdrawalFeeCents : 0, gatewayFeeCents: status === 'paid' ? fees.gatewayFeeCents : 0, note });
     });
   }
-  async recordManualPayout(input: unknown, requestKey: string, actor = systemActor) {
+  async recordManualPayout(input: unknown, requestKey: string, actor = systemActor, team?: Authenticated) {
     const data = this.adminFields(input);
     if (typeof data.attendantId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(data.attendantId) || typeof data.amount !== 'string' || typeof data.note !== 'string' || !data.note.trim() || data.note.length > 500) invalid('Informe atendente, valor e observação do pagamento.');
     if (!/^[A-Za-z0-9_-]{12,160}$/.test(requestKey)) invalid('Identificador do pagamento inválido. Atualize a página e tente novamente.');
+    const destinationVersion = data.destinationVersion;
+    if (team && (typeof destinationVersion !== 'string' || !/^[a-f0-9]{64}$/.test(destinationVersion))) invalid('Consulte os dados PIX antes de dar baixa.');
     let amountCents: number;
     try { amountCents = amountToCents(data.amount as string); } catch (error) { return invalid((error as Error).message); }
     const attendantId = data.attendantId as string, note = (data.note as string).trim();
     // A deterministic private-operation ID makes retries atomic without adding
     // columns to the ledger or breaking recovery of existing backup archives.
-    const id = 'manual_' + createHash('sha256').update('bravus-manual-payout-v1\0' + requestKey).digest('hex');
+    const operation = team ? 'bravus-team-payout-v1\0' + team.id + '\0' + requestKey : 'bravus-manual-payout-v1\0' + requestKey;
+    const id = (team ? 'manual_team_' : 'manual_') + createHash('sha256').update(operation).digest('hex');
     return this.withTransaction(async store => {
-      const existing = await store.sql.prepare('SELECT attendant_id, amount_cents, note, status FROM payouts WHERE id = ?').get(id);
+      const author = team ? await store.requireTeamMember(team, attendantId) : actor;
+      const existing = await store.sql.prepare('SELECT attendant_id, amount_cents, note, status, pix_type, pix_key, pix_owner FROM payouts WHERE id = ?').get(id);
       if (existing) {
-        if (existing.attendant_id !== attendantId || Number(existing.amount_cents) !== amountCents || existing.note !== note || existing.status !== 'paid') throw new PortalError(409, 'Este pagamento já foi registrado com outros dados. Confira o histórico antes de registrar outro.');
+        const sameDestination = !team || destinationVersion === payoutDestinationVersion(String(existing.pix_type), String(existing.pix_key), String(existing.pix_owner));
+        if (existing.attendant_id !== attendantId || Number(existing.amount_cents) !== amountCents || existing.note !== note || existing.status !== 'paid' || !sameDestination) throw new PortalError(409, 'Este pagamento já foi registrado com outros dados. Confira o histórico antes de registrar outro.');
         return { id, duplicate: true };
       }
-      if (!await store.sql.prepare('SELECT id FROM attendants WHERE id = ?').get(attendantId)) throw new PortalError(404, 'Atendente não encontrado.');
+      if (!team && !await store.sql.prepare('SELECT id FROM attendants WHERE id = ?').get(attendantId)) throw new PortalError(404, 'Atendente não encontrado.');
       const portal = await store.portal({ id: attendantId }, 'all'), profile = portal.profile;
+      if (team && destinationVersion !== payoutDestinationVersion(profile.pixType, profile.pixKey, profile.pixOwner)) {
+        throw new PortalError(409, 'Os dados PIX mudaram. Se você já pagou, peça à administração da Omega para conferir o comprovante antes de dar baixa.');
+      }
       if (!profile.pixKey || !profile.pixOwner) invalid('O atendente precisa cadastrar sua chave PIX e o titular antes de registrar o pagamento.');
-      try { validatePayoutAmount(amountCents, portal.finance.availableCents, profile.accountKind); } catch (error) { return invalid((error as Error).message); }
-      const paidAt = new Date().toISOString(), fees = withdrawalFees(profile.accountKind);
+      const fees = team ? { withdrawalFeeCents: 0, gatewayFeeCents: 0 } : withdrawalFees(profile.accountKind);
+      try { validatePayoutAmount(amountCents, portal.finance.availableCents, profile.accountKind, fees.withdrawalFeeCents); } catch (error) { return invalid((error as Error).message); }
+      const paidAt = new Date().toISOString();
       await store.sql.prepare("INSERT INTO payouts (id, attendant_id, amount_cents, status, requested_at, paid_at, note, pix_type, pix_key, pix_owner, withdrawal_fee_cents, gateway_fee_cents) VALUES (?, ?, ?, 'paid', ?, ?, ?, ?, ?, ?, ?, ?)").run(id, attendantId, amountCents, paidAt, paidAt, note, profile.pixType, profile.pixKey, profile.pixOwner, fees.withdrawalFeeCents, fees.gatewayFeeCents);
-      await store.audit(actor, 'payout.paid', id, profile.name, null, { status: 'paid', amountCents, pixNetCents: amountCents - fees.withdrawalFeeCents, withdrawalFeeCents: fees.withdrawalFeeCents, gatewayFeeCents: fees.gatewayFeeCents, note });
+      await store.audit(author, 'payout.paid', id, profile.name, null, { status: 'paid', amountCents, pixNetCents: amountCents - fees.withdrawalFeeCents, withdrawalFeeCents: fees.withdrawalFeeCents, gatewayFeeCents: fees.gatewayFeeCents, note });
       return { id, duplicate: false };
     });
   }

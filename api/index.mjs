@@ -347,8 +347,7 @@ function saleEarnings(sale) {
 function payoutNet(payout) {
   return payout.amountCents - (payout.withdrawalFeeCents ?? 0);
 }
-function validatePayoutAmount(amountCents, availableCents, accountKind) {
-  const fee = withdrawalFees(accountKind).withdrawalFeeCents;
+function validatePayoutAmount(amountCents, availableCents, accountKind, fee = withdrawalFees(accountKind).withdrawalFeeCents) {
   if (!Number.isSafeInteger(amountCents) || amountCents <= fee) throw new Error(fee ? `O saque deve ser maior que sua parte da taxa: ${money(fee)}.` : "Informe um valor de repasse maior que zero.");
   if (amountCents > availableCents) throw new Error("O valor ultrapassa seu saldo dispon\xEDvel para repasse.");
 }
@@ -897,7 +896,8 @@ async function readTeamFinance(db, partnerId, filter) {
   const payoutStatus = filter ? " AND p.status = 'paid'" : "";
   const payouts = await db.prepare(`SELECT p.id, p.attendant_id AS attendantId, a.name AS attendantName,
     p.amount_cents AS amountCents, p.withdrawal_fee_cents AS withdrawalFeeCents, p.status,
-    p.requested_at AS requestedAt, p.paid_at AS paidAt
+    p.requested_at AS requestedAt, p.paid_at AS paidAt,
+    CASE WHEN p.id GLOB 'manual_team_*' THEN p.note ELSE NULL END AS teamNote
     FROM payouts p JOIN attendants a ON a.id = p.attendant_id
     WHERE p.${members}${payoutStatus} ORDER BY p.requested_at DESC, p.id`).all(...scopeValues);
   const names = new Map(accounts.map((row) => [String(row.id), String(row.name)]));
@@ -1030,6 +1030,7 @@ var accountHistorySql = [
 var referralHistorySql = `(EXISTS (SELECT 1 FROM referral_invites WHERE referrer_id = a.id) OR EXISTS (SELECT 1 FROM referrals WHERE referrer_id = a.id OR invitee_id = a.id) OR EXISTS (SELECT 1 FROM referral_applications WHERE account_id = a.id))`;
 var approvalNote = "Pagamento confirmado automaticamente pelo checkout.";
 var tokenHash = (token) => createHash("sha256").update(token).digest("hex");
+var payoutDestinationVersion = (type, key, owner) => createHash("sha256").update(JSON.stringify([type, key, owner])).digest("hex");
 var invalid = (message) => {
   throw new PortalError(400, message);
 };
@@ -1704,6 +1705,14 @@ var PortalStore = class _PortalStore {
     if (!member) throw new PortalError(404, "Atendente n\xE3o encontrado na sua equipe.");
     return partner;
   }
+  async partnerTeamPix(auth, id) {
+    return this.sql.transaction(async (db) => {
+      const store = new _PortalStore(db);
+      await store.requireTeamMember(auth, id);
+      const { pixType, pixKey, pixOwner } = await store.profile({ id });
+      return pixKey && pixOwner ? { pixType, pixKey, pixOwner, version: payoutDestinationVersion(pixType, pixKey, pixOwner) } : null;
+    }, "read");
+  }
   async partnerAdminDashboard(auth) {
     return this.sql.transaction(async (db) => {
       const partner = await new _PortalStore(db).teamPartner(auth);
@@ -2081,10 +2090,12 @@ var PortalStore = class _PortalStore {
       await store.audit(actor, status === "paid" ? "payout.paid" : "payout.cancelled", id, String(before.name), { status: String(before.status), amountCents: Number(before.amount_cents), withdrawalFeeCents: Number(before.withdrawal_fee_cents), gatewayFeeCents: Number(before.gateway_fee_cents), note: String(before.note) }, { status, amountCents: Number(before.amount_cents), withdrawalFeeCents: status === "paid" ? fees.withdrawalFeeCents : 0, gatewayFeeCents: status === "paid" ? fees.gatewayFeeCents : 0, note });
     });
   }
-  async recordManualPayout(input, requestKey, actor = systemActor) {
+  async recordManualPayout(input, requestKey, actor = systemActor, team) {
     const data = this.adminFields(input);
     if (typeof data.attendantId !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(data.attendantId) || typeof data.amount !== "string" || typeof data.note !== "string" || !data.note.trim() || data.note.length > 500) invalid("Informe atendente, valor e observa\xE7\xE3o do pagamento.");
     if (!/^[A-Za-z0-9_-]{12,160}$/.test(requestKey)) invalid("Identificador do pagamento inv\xE1lido. Atualize a p\xE1gina e tente novamente.");
+    const destinationVersion = data.destinationVersion;
+    if (team && (typeof destinationVersion !== "string" || !/^[a-f0-9]{64}$/.test(destinationVersion))) invalid("Consulte os dados PIX antes de dar baixa.");
     let amountCents;
     try {
       amountCents = amountToCents(data.amount);
@@ -2092,24 +2103,31 @@ var PortalStore = class _PortalStore {
       return invalid(error.message);
     }
     const attendantId = data.attendantId, note = data.note.trim();
-    const id = "manual_" + createHash("sha256").update("bravus-manual-payout-v1\0" + requestKey).digest("hex");
+    const operation = team ? "bravus-team-payout-v1\0" + team.id + "\0" + requestKey : "bravus-manual-payout-v1\0" + requestKey;
+    const id = (team ? "manual_team_" : "manual_") + createHash("sha256").update(operation).digest("hex");
     return this.withTransaction(async (store) => {
-      const existing = await store.sql.prepare("SELECT attendant_id, amount_cents, note, status FROM payouts WHERE id = ?").get(id);
+      const author = team ? await store.requireTeamMember(team, attendantId) : actor;
+      const existing = await store.sql.prepare("SELECT attendant_id, amount_cents, note, status, pix_type, pix_key, pix_owner FROM payouts WHERE id = ?").get(id);
       if (existing) {
-        if (existing.attendant_id !== attendantId || Number(existing.amount_cents) !== amountCents || existing.note !== note || existing.status !== "paid") throw new PortalError(409, "Este pagamento j\xE1 foi registrado com outros dados. Confira o hist\xF3rico antes de registrar outro.");
+        const sameDestination = !team || destinationVersion === payoutDestinationVersion(String(existing.pix_type), String(existing.pix_key), String(existing.pix_owner));
+        if (existing.attendant_id !== attendantId || Number(existing.amount_cents) !== amountCents || existing.note !== note || existing.status !== "paid" || !sameDestination) throw new PortalError(409, "Este pagamento j\xE1 foi registrado com outros dados. Confira o hist\xF3rico antes de registrar outro.");
         return { id, duplicate: true };
       }
-      if (!await store.sql.prepare("SELECT id FROM attendants WHERE id = ?").get(attendantId)) throw new PortalError(404, "Atendente n\xE3o encontrado.");
+      if (!team && !await store.sql.prepare("SELECT id FROM attendants WHERE id = ?").get(attendantId)) throw new PortalError(404, "Atendente n\xE3o encontrado.");
       const portal = await store.portal({ id: attendantId }, "all"), profile = portal.profile;
+      if (team && destinationVersion !== payoutDestinationVersion(profile.pixType, profile.pixKey, profile.pixOwner)) {
+        throw new PortalError(409, "Os dados PIX mudaram. Se voc\xEA j\xE1 pagou, pe\xE7a \xE0 administra\xE7\xE3o da Omega para conferir o comprovante antes de dar baixa.");
+      }
       if (!profile.pixKey || !profile.pixOwner) invalid("O atendente precisa cadastrar sua chave PIX e o titular antes de registrar o pagamento.");
+      const fees = team ? { withdrawalFeeCents: 0, gatewayFeeCents: 0 } : withdrawalFees(profile.accountKind);
       try {
-        validatePayoutAmount(amountCents, portal.finance.availableCents, profile.accountKind);
+        validatePayoutAmount(amountCents, portal.finance.availableCents, profile.accountKind, fees.withdrawalFeeCents);
       } catch (error) {
         return invalid(error.message);
       }
-      const paidAt = (/* @__PURE__ */ new Date()).toISOString(), fees = withdrawalFees(profile.accountKind);
+      const paidAt = (/* @__PURE__ */ new Date()).toISOString();
       await store.sql.prepare("INSERT INTO payouts (id, attendant_id, amount_cents, status, requested_at, paid_at, note, pix_type, pix_key, pix_owner, withdrawal_fee_cents, gateway_fee_cents) VALUES (?, ?, ?, 'paid', ?, ?, ?, ?, ?, ?, ?, ?)").run(id, attendantId, amountCents, paidAt, paidAt, note, profile.pixType, profile.pixKey, profile.pixOwner, fees.withdrawalFeeCents, fees.gatewayFeeCents);
-      await store.audit(actor, "payout.paid", id, profile.name, null, { status: "paid", amountCents, pixNetCents: amountCents - fees.withdrawalFeeCents, withdrawalFeeCents: fees.withdrawalFeeCents, gatewayFeeCents: fees.gatewayFeeCents, note });
+      await store.audit(author, "payout.paid", id, profile.name, null, { status: "paid", amountCents, pixNetCents: amountCents - fees.withdrawalFeeCents, withdrawalFeeCents: fees.withdrawalFeeCents, gatewayFeeCents: fees.gatewayFeeCents, note });
       return { id, duplicate: false };
     });
   }
@@ -3152,7 +3170,7 @@ function createPortalHandler(store, options = {}) {
         else if (url.pathname === "/api/partner/ads" && request.method === "POST") json(response, 200, await store.savePartnerAds(auth, await readJson(request, options.bodyLimit)));
         else if (url.pathname.startsWith("/api/partner/team/admin/")) {
           const path = url.pathname.slice("/api/partner/team/admin/".length);
-          const access = path.match(/^members\/([a-f0-9-]{36})\/(access|token)$/);
+          const member = path.match(/^members\/([a-f0-9-]{36})\/(access|token|pix)$/);
           const receiptRoute = path.match(/^receipts\/([a-f0-9-]{36})$/);
           const attendantId = url.searchParams.get("attendantId") ?? "";
           if (path === "dashboard" && request.method === "GET") json(response, 200, await store.partnerAdminDashboard(auth));
@@ -3163,10 +3181,14 @@ function createPortalHandler(store, options = {}) {
             const receipt = await store.partnerTeamReceipt(auth, receiptRoute[1]);
             response.writeHead(200, { "Content-Type": receipt.mime, "Content-Length": receipt.bytes.byteLength, "Cache-Control": "private, no-store", "Content-Disposition": `inline; filename="comprovante.${receiptExtension(receipt.mime)}"` });
             response.end(receipt.bytes);
-          } else if (access?.[2] === "access" && request.method === "PATCH") {
-            await store.setAttendantActive(access[1], await readJson(request, 4096), void 0, auth);
+          } else if (path === "payouts" && request.method === "POST") {
+            const payout = await store.recordManualPayout(await readJson(request, 4096), String(request.headers["idempotency-key"] ?? ""), void 0, auth);
+            json(response, payout.duplicate ? 200 : 201, payout);
+          } else if (member?.[2] === "pix" && request.method === "GET") json(response, 200, await store.partnerTeamPix(auth, member[1]));
+          else if (member?.[2] === "access" && request.method === "PATCH") {
+            await store.setAttendantActive(member[1], await readJson(request, 4096), void 0, auth);
             json(response, 200, { saved: true });
-          } else if (access?.[2] === "token" && request.method === "POST") json(response, 200, await store.rotateToken(access[1], void 0, auth));
+          } else if (member?.[2] === "token" && request.method === "POST") json(response, 200, await store.rotateToken(member[1], void 0, auth));
           else throw new PortalError(404, "Recurso da equipe n\xE3o encontrado.");
         } else if (url.pathname === "/api/partner/team" && request.method === "GET") {
           json(response, 200, url.searchParams.get("summary") === "1" ? await store.partnerTeamView(auth) : await store.partnerTeam(auth));

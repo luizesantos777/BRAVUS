@@ -435,14 +435,15 @@ test('F3: venda sem vínculo de indicação não gera crédito', async t => {
   assert.equal(my.earnings.length, 0);
 });
 
-test('F3: rotas HTTP publicam a taxa e registram o estorno', async t => {
+test('F3: publica a taxa e preserva ajustes históricos após a remoção do estorno pela API', async t => {
   const { store, call, ana, brunoId } = await linkBruno(t);
   const published = await call('/api/admin/referrals/rules', adminKey, { method: 'POST', body: JSON.stringify({ rate: '5', validFrom: '2026-12-01' }) });
   assert.equal(published.status, 200, await published.clone().text());
   assert.equal(((await published.json()) as { currentRateBps: number | null }).currentRateBps, 500);
   const sale = await recordSale(store, { accountId: brunoId, amountCents: 50000, confirmedAt: '2026-12-15T12:00:00.000Z' });
-  const refund = await call(`/api/admin/sales/${sale.saleId}/refund`, adminKey, { method: 'POST', body: JSON.stringify({ amount: '100,00', note: 'Estorno via rota' }) });
-  assert.equal(refund.status, 200, await refund.clone().text());
+  await store.refundSale(sale.saleId, { amount: '100,00', note: 'Estorno histórico' }, f3Actor);
+  const removedRoute = await call(`/api/admin/sales/${sale.saleId}/refund`, adminKey, { method: 'POST', body: JSON.stringify({ amount: '100,00' }) });
+  assert.equal(removedRoute.status, 404, await removedRoute.clone().text());
   const my = await store.myReferrals({ id: ana.id });
   assert.equal(my.balanceCents, 2000);
 });

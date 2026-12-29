@@ -24,7 +24,8 @@ async function readTeamFinance(db: SqlDatabase, partnerId: string, filter?: { st
   const payoutStatus = filter ? " AND p.status = 'paid'" : '';
   const payouts = await db.prepare(`SELECT p.id, p.attendant_id AS attendantId, a.name AS attendantName,
     p.amount_cents AS amountCents, p.withdrawal_fee_cents AS withdrawalFeeCents, p.status,
-    p.requested_at AS requestedAt, p.paid_at AS paidAt
+    p.requested_at AS requestedAt, p.paid_at AS paidAt,
+    CASE WHEN p.id GLOB 'manual_team_*' THEN p.note ELSE NULL END AS teamNote
     FROM payouts p JOIN attendants a ON a.id = p.attendant_id
     WHERE p.${members}${payoutStatus} ORDER BY p.requested_at DESC, p.id`).all(...scopeValues) as unknown as PartnerAdminPayout[];
   const names = new Map(accounts.map(row => [String(row.id), String(row.name)]));

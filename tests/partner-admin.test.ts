@@ -301,3 +301,88 @@ for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: parceiro ca
   assert.equal((await store.adminDashboard()).attendants.find(row => row.id === partner.id)?.canDelete, false);
   await assert.rejects(store.deleteRevokedAccount(partner.id), /atendentes vinculados/);
 });
+
+for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: PIX e baixa de repasse ficam limitados à equipe e debitam o valor exato uma vez`, async t => {
+  const store = await (driver === 'sqlite' ? PortalStore.open(':memory:') : PortalStore.open(libsqlDatabase(createClient({ url: 'file::memory:', intMode: 'number' }))));
+  const server = createPortalServer(store, { adminKey: key });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    store.close();
+  });
+  const partner = await store.createPartner('Parceiro repasses');
+  const other = await store.createPartner('Parceiro de outra equipe');
+  const registered = await store.createPartnerTeamMember({ id: partner.id }, { name: 'Atendente PIX' }, 'fixture-team-pix-registration');
+  const outside = await store.createPartnerTeamMember({ id: other.id }, { name: 'Atendente de outra equipe' }, 'fixture-outside-registration');
+  const attendant = { id: registered.member.id };
+  const memberToken = registered.token!;
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/partner/team/admin`;
+  const pixPath = `/members/${attendant.id}/pix`;
+  const headers = (credential = partner.token) => ({ Authorization: `Bearer ${credential}` });
+  const getPix = (route = pixPath, credential = partner.token) => fetch(base + route, { headers: headers(credential) });
+  const submit = (input: { attendantId: string; amount: string; note: string; destinationVersion: string }, requestKey: string, credential = partner.token) =>
+    fetch(base + '/payouts', { method: 'POST', headers: { ...headers(credential), 'Content-Type': 'application/json', 'Idempotency-Key': requestKey }, body: JSON.stringify(input) });
+
+  assert.equal(await (await getPix()).json(), null);
+  assert.equal((await fetch(base + pixPath)).status, 401);
+  assert.equal((await getPix(pixPath, memberToken)).status, 403);
+  assert.equal((await getPix(pixPath, other.token)).status, 404);
+  assert.equal((await getPix(`/members/${outside.member.id}/pix`)).status, 404);
+  const savePix = (pixKey: string) => store.saveProfile(attendant, { name: registered.member.name, email: '', phone: '', pixType: 'email', pixKey, pixOwner: 'Titular de teste' });
+  await savePix('old-team-pix@example.test');
+  const firstResponse = await getPix();
+  assert.equal(firstResponse.headers.get('cache-control'), 'no-store');
+  const first = await firstResponse.json();
+  assert.deepEqual({ pixKey: first.pixKey, pixType: first.pixType, pixOwner: first.pixOwner },
+    { pixKey: 'old-team-pix@example.test', pixType: 'email', pixOwner: 'Titular de teste' });
+
+  await store.recordCheckoutSale({ orderId: randomUUID(), accountId: attendant.id, amountCents: 10000, provider: 'beehive', date: today, time: '12:00', receipt });
+  const original = (await store.portal(attendant, 'all')).finance.availableCents;
+  assert.equal(original, 4150);
+  await savePix('new-team-pix@example.test');
+  const current = await (await getPix()).json();
+  assert.notEqual(current.version, first.version);
+  const payout = { attendantId: attendant.id, amount: '20', note: 'PIX confirmado no banco', destinationVersion: current.version };
+  assert.equal((await submit({ ...payout, destinationVersion: first.version }, 'fixture-stale-pix-rejected')).status, 409);
+  assert.equal((await submit({ ...payout, attendantId: outside.member.id }, 'fixture-foreign-pix-rejected')).status, 404);
+  assert.equal((await submit(payout, 'fixture-other-partner-rejected', other.token)).status, 404);
+  assert.equal((await submit(payout, 'fixture-attendant-pix-rejected', memberToken)).status, 403);
+  assert.equal((await submit({ ...payout, amount: '42' }, 'fixture-balance-rejected')).status, 400);
+  assert.equal((await store.portal(attendant, 'all')).finance.availableCents, original);
+
+  const requestKey = 'fixture-team-pix-confirmation';
+  const responses = await Promise.all([submit(payout, requestKey), submit(payout, requestKey)]);
+  assert.deepEqual(responses.map(response => response.status).sort(), [200, 201]);
+  const results = await Promise.all(responses.map(response => response.json()));
+  assert.equal(results[0].id, results[1].id);
+  assert.equal((await submit({ ...payout, amount: '10' }, requestKey)).status, 409);
+  assert.equal((await submit({ ...payout, amount: '22' }, 'fixture-concurrent-balance')).status, 400);
+  const portal = await store.portal(attendant, 'all');
+  assert.equal(portal.finance.availableCents, 2150);
+  assert.equal(portal.finance.paidPayoutNetCents, 2000);
+  const [payment] = (await store.adminDashboard()).payouts;
+  assert.equal(payment.status, 'paid');
+  assert.equal(payment.pixKey, current.pixKey);
+  assert.equal(payment.withdrawalFeeCents, 0);
+  assert.equal(payment.gatewayFeeCents, 0);
+  assert.equal((await store.sql.prepare("SELECT actor_id FROM audit_events WHERE action = 'payout.paid' AND target_id = ?").get(payment.id))?.actor_id, partner.id);
+  const team = await (await fetch(base + '/dashboard', { headers: headers() })).json() as PartnerAdminDashboard;
+  assert.equal(team.payouts[0].teamNote, payout.note);
+  assert.ok(!JSON.stringify(team).includes(current.pixKey));
+  assert.equal((await submit({ ...payout, amount: '0,01' }, 'fixture-one-cent-direct-repasse')).status, 201);
+  assert.equal((await store.portal(attendant, 'all')).finance.availableCents, 2149);
+  const competing = await Promise.all([
+    submit({ ...payout, amount: '12,50' }, 'fixture-competition-first'),
+    submit({ ...payout, amount: '12,50' }, 'fixture-competition-second'),
+  ]);
+  assert.deepEqual(competing.map(response => response.status).sort(), [201, 400]);
+  assert.equal((await store.portal(attendant, 'all')).finance.availableCents, 899);
+  await savePix('changed-again@example.test');
+  assert.equal((await submit(payout, requestKey)).status, 200);
+  assert.equal((await store.portal(attendant, 'all')).finance.availableCents, 899);
+  await store.setAttendantActive(partner.id, { active: false });
+  assert.equal((await getPix()).status, 401);
+  assert.equal((await submit(payout, requestKey)).status, 401);
+});

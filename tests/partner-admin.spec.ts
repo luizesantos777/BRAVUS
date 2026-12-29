@@ -34,6 +34,7 @@ test('parceiro administra somente seus atendentes no painel da equipe', async ({
   } });
   expect(sale.status()).toBe(200);
   const portal = await (await page.request.get('/api/portal', { headers: staff })).json();
+  expect((await page.request.patch('/api/profile', { headers: staff, data: { name: portal.profile.name, email: '', phone: '', pixType: 'email', pixKey: 'quipe-pix@example.test', pixOwner: 'Titular do atendente' } })).status()).toBe(200);
   expect((await page.request.patch(`/api/admin/sales/${portal.sales[0].id}`, { headers: admin, data: { status: 'approved', note: '' } })).status()).toBe(200);
   expect((await page.request.post(`/api/admin/attendants/${portal.profile.id}/costs`, { headers: admin, data: { date: today, ads: '10', withdrawalFee: '0' } })).status()).toBe(200);
 
@@ -50,6 +51,18 @@ test('parceiro administra somente seus atendentes no painel da equipe', async ({
   await expect(page.getByRole('row', { name: /Atendente da minha equipe/ })).toContainText('10,00');
   await navigation.getByRole('button', { name: 'Repasses', exact: true }).click();
   await expect(page.locator('.attendant-balance')).toHaveCount(1);
+  await expect(page.getByLabel('Chave PIX · E-mail')).toHaveValue('quipe-pix@example.test');
+  await expect(page.getByRole('button', { name: 'Copiar chave PIX' })).toBeVisible();
+  await expect(page.getByText('Titular do atendente', { exact: true })).toBeVisible();
+  await page.getByLabel('Valor do PIX (R$)', { exact: true }).fill('20,00');
+  await page.getByLabel('Observação ou referência do PIX').fill('PIX conferido');
+  await page.getByRole('button', { name: 'Dar baixa no repasse' }).click();
+  const payment = page.getByRole('dialog', { name: 'Confirmar baixa do repasse' });
+  await expect(payment).toContainText(/20,00/);
+  await payment.getByRole('button', { name: 'Confirmar PIX já pago' }).click();
+  await expect(page.getByText('Repasse registrado.', { exact: true })).toBeVisible();
+  const history = page.getByRole('row', { name: /Atendente da minha equipe.*Pago.*PIX conferido/ });
+  await expect(history).toContainText('20,00');
   await navigation.getByRole('button', { name: 'Fechamento', exact: true }).click();
   await page.getByRole('button', { name: 'Gerar fechamento', exact: true }).click();
   await expect(page.getByRole('row', { name: /Atendente da minha equipe/ })).toContainText('219,00');

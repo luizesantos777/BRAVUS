@@ -4,7 +4,8 @@ import type { AdminAttendant, AdminCost, AdminPayout, Finance } from './domain.t
 export type PartnerAdminAttendant = Omit<AdminAttendant, 'pixType' | 'pixKey' | 'pixOwner' | 'finance'> & {
   finance: Omit<Finance, 'gatewayFeeCents' | 'businessGatewayFeeCents' | 'businessShareCents'>;
 };
-export type PartnerAdminPayout = Pick<AdminPayout, 'id' | 'attendantId' | 'attendantName' | 'amountCents' | 'withdrawalFeeCents' | 'status' | 'requestedAt' | 'paidAt'>;
+export type PartnerAdminPayout = Pick<AdminPayout, 'id' | 'attendantId' | 'attendantName' | 'amountCents' | 'withdrawalFeeCents' | 'status' | 'requestedAt' | 'paidAt'> & { teamNote: string | null };
+export type PartnerAdminPixDestination = Pick<AdminAttendant, 'pixType' | 'pixKey' | 'pixOwner'> & { version: string };
 export interface PartnerAdminDashboard {
   attendants: PartnerAdminAttendant[];
   payouts: PartnerAdminPayout[];

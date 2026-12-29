@@ -44,6 +44,10 @@
 .partner-team-member{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .partner-team-member .section-description{margin:4px 0}
 .partner-team-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.team-pix-destination{flex-wrap:wrap;margin-bottom:16px}
+.team-pix-destination>div{min-width:0;flex:1 1 220px}
+.team-pix-destination label{margin-top:10px}
+.admin-form fieldset>.team-payout-balance{margin-right:8px}
 .partner-admin-tabs{grid-template-columns:repeat(5,minmax(0,1fr))}
 @media(max-width:600px){.partner-admin-tabs{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .partner-team-rate-editor{padding-top:8px}

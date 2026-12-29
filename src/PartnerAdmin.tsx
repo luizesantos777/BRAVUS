@@ -5,6 +5,7 @@ import AdminBalances from './AdminBalances.tsx';
 import AdminSales from './AdminSales.tsx';
 import { Brand } from './Brand.tsx';
 import PartnerTeam from './PartnerTeam.tsx';
+import PartnerTeamPayout from './PartnerTeamPayout.tsx';
 import { ApiError } from './client.ts';
 import type { PortalClient } from './client.ts';
 import { businessToday, dateLabel, money, payoutExpectedNet } from './domain.ts';
@@ -130,6 +131,7 @@ export default function PartnerAdmin({ client, partnerName, onBack }: { client: 
   }), [client]);
 
   const showBalances = (id: string) => { setPayoutAttendant(id); setTab('payouts'); };
+  const selectedAttendant = data?.attendants.find(item => item.id === payoutAttendant);
   const payouts = data?.payouts.filter(item => !payoutAttendant || item.attendantId === payoutAttendant) ?? [];
 
   return <div className="portal-shell admin-shell">
@@ -152,7 +154,10 @@ export default function PartnerAdmin({ client, partnerName, onBack }: { client: 
           <section className="panel"><span>ATENDENTES ATIVOS</span><strong>{data.attendants.filter(item => item.active).length}</strong></section>
         </div>
         <nav className="portal-tabs admin-tabs partner-admin-tabs" aria-label="Administração da equipe">
-          {tabs.map(([id, label, Icon]) => <button key={id} type="button" aria-current={tab === id ? 'page' : undefined} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}><Icon size={15} />{label}</button>)}
+          {tabs.map(([id, label, Icon]) => <button key={id} type="button" aria-current={tab === id ? 'page' : undefined} className={tab === id ? 'active' : ''} onClick={() => {
+            if (id === 'payouts' && !payoutAttendant && data.attendants.length === 1) showBalances(data.attendants[0].id);
+            else setTab(id);
+          }}><Icon size={15} />{label}</button>)}
         </nav>
         {tab === 'attendants' && <PartnerTeam client={client} notify={setNotice} onChange={() => void refresh()} viewBalances={showBalances} refreshKey={teamRefresh} />}
         {tab === 'sales' && <AdminSales client={salesClient} attendants={data.attendants} refreshKey={data} resetKey={0} pendingSalesCount={data.pendingSalesCount} team />}
@@ -168,14 +173,17 @@ export default function PartnerAdmin({ client, partnerName, onBack }: { client: 
         </section>}
         {tab === 'payouts' && <>
           <AdminBalances attendants={data.attendants} selected={payoutAttendant} select={setPayoutAttendant} team />
+          {selectedAttendant ? <PartnerTeamPayout key={selectedAttendant.id} client={client} attendant={selectedAttendant} refreshKey={teamRefresh} onPaid={refresh} notify={setNotice} />
+            : data.attendants.length > 0 && <p className="section-description">Selecione um atendente para ver os dados PIX e dar baixa no repasse.</p>}
           <section className="panel">
-            <div className="admin-heading"><div><h2>Histórico de repasses</h2><p>A administração da Omega confirma os repasses.</p></div></div>
+            <div className="admin-heading"><div><h2>Histórico de repasses</h2></div></div>
             {payouts.length ? <div className="table-scroll"><table>
-              <thead><tr><th>Atendente</th><th>Solicitado em</th><th>Pago em</th><th>Valor líquido</th><th>Situação</th></tr></thead>
+              <thead><tr><th>Atendente</th><th>Solicitado em</th><th>Pago em</th><th>Valor líquido</th><th>Situação</th><th>Observação</th></tr></thead>
               <tbody>{payouts.map(item => <tr key={item.id}>
                 <td>{item.attendantName}</td><td>{dateLabel(businessToday(new Date(item.requestedAt)))}</td>
                 <td>{item.paidAt ? dateLabel(businessToday(new Date(item.paidAt))) : '—'}</td>
                 <td>{money(payoutExpectedNet(item))}</td><td><span className={`payout-badge ${item.status}`}>{payoutStatus[item.status]}</span></td>
+                <td>{item.teamNote || '—'}</td>
               </tr>)}</tbody>
             </table></div> : <p className="section-description">Nenhum repasse registrado.</p>}
           </section>

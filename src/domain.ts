@@ -139,8 +139,7 @@ export function payoutNet(payout: Pick<Payout, 'amountCents' | 'withdrawalFeeCen
 export function payoutExpectedNet(payout: Pick<Payout, 'amountCents' | 'withdrawalFeeCents' | 'status'>, accountKind?: AccountKind): number {
   return payout.status === 'pending' ? payout.amountCents - withdrawalFees(accountKind).withdrawalFeeCents : payoutNet(payout);
 }
-export function validatePayoutAmount(amountCents: number, availableCents: number, accountKind?: AccountKind): void {
-  const fee = withdrawalFees(accountKind).withdrawalFeeCents;
+export function validatePayoutAmount(amountCents: number, availableCents: number, accountKind?: AccountKind, fee = withdrawalFees(accountKind).withdrawalFeeCents): void {
   if (!Number.isSafeInteger(amountCents) || amountCents <= fee) throw new Error(fee ? `O saque deve ser maior que sua parte da taxa: ${money(fee)}.` : 'Informe um valor de repasse maior que zero.');
   if (amountCents > availableCents) throw new Error('O valor ultrapassa seu saldo disponível para repasse.');
 }

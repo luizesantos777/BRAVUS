@@ -11,7 +11,10 @@ import { createArchive, restoreArchive } from '../server/backups.ts';
 import { teamSaleMarginAfterRefund } from '../server/team-margins.ts';
 import { readFinancialReport } from '../server/admin-controls.ts';
 import { financialCsv } from '../src/admin-domain.ts';
-import { businessToday, saleEarnings } from '../src/domain.ts';
+import { businessToday, saleEarnings, withdrawalFees } from '../src/domain.ts';
+import type { AdminSalesPage, Portal } from '../src/domain.ts';
+import { partnerAdminCsv } from '../src/partner-admin-domain.ts';
+import type { PartnerAdminDashboard, PartnerAdminReport } from '../src/partner-admin-domain.ts';
 const today = businessToday(), date = new Date(today + 'T12:00:00Z');date.setUTCDate(date.getUTCDate() - 1);const yesterday = date.toISOString().slice(0, 10);
 const receipt = { name: 'financeiro.png', mime: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9XcAAAAASUVORK5CYII=' };
 const key = 'fixture_admin_partner_profit_01234567890123456789';
@@ -197,6 +200,59 @@ for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: parceiro ca
   assert.equal((await store.adminDashboard()).attendants.find(row => row.id === partner.id)?.finance.availableCents, 1400);
   assert.equal((await readFinancialReport(store, today, today, partner.id)).totals.netCommissionCents, 1400);
 
+  const teamAdmin = path + '/admin';
+  const reports = `${teamAdmin}/reports?start=${today}&end=${today}`;
+  const teamSales = `${teamAdmin}/sales`;
+  const teamDashboard = `${teamAdmin}/dashboard`;
+  const get = async <T>(route: string, credential = partner.token): Promise<T> => {
+    const response = await call(credential, route);
+    assert.equal(response.status, 200, route);
+    return response.json();
+  };
+  await recordConfirmedSale(today, attendant.id);
+  await store.setCosts(memberId, today, 100, 0);
+  await store.setCosts(otherMember.id, today, 500, 0);
+  await store.saveProfile(memberAuth, { name: first.member.name, email: '', phone: '', pixType: 'email', pixKey: 'staff-private@example.test', pixOwner: 'Staff private' });
+  const paid = await store.recordManualPayout({ attendantId: memberId, amount: '10', note: 'Private payment note' }, 'team-admin-staff-payment');
+  const teamData = await get<PartnerAdminDashboard>(teamDashboard);
+  assert.deepEqual(teamData.attendants.map(row => row.id), [memberId]);
+  assert.deepEqual((await get<PartnerAdminDashboard>(teamDashboard, otherPartner.token)).attendants.map(row => row.id), [otherMember.id]);
+  assert.equal(teamData.attendants[0].finance.grossCents, 30000);
+  assert.equal(teamData.attendants[0].finance.availableCents, (await store.portal(memberAuth, 'all')).finance.availableCents);
+  assert.ok(!('businessShareCents' in teamData.attendants[0].finance));
+  assert.equal(teamData.todayAdsCents, 100);
+  assert.deepEqual(teamData.costs.map(row => row.attendantId), [memberId]);
+  assert.deepEqual(teamData.payouts.map(row => row.id), [paid.id]);
+  assert.ok(!('pixKey' in teamData.payouts[0]) && !('note' in teamData.payouts[0]));
+  assert.ok(!JSON.stringify(teamData).includes('staff-private@example.test'));
+
+  const scopedSales = await get<AdminSalesPage>(teamSales);
+  assert.equal(scopedSales.total, 3);
+  assert.ok(scopedSales.sales.every(row => row.attendantId === memberId && !('receiptDuplicates' in row) && !('gatewayCostCents' in row)));
+  assert.equal((await get<AdminSalesPage>(`${teamSales}?status=approved&attendantId=${memberId}`)).total, 3);
+  const teamReport = await get<PartnerAdminReport>(reports);
+  assert.deepEqual(teamReport.attendants.map(row => row.attendantId), [memberId]);
+  assert.equal(teamReport.totals.count, 2);
+  assert.equal(teamReport.totals.grossCents, 20000);
+  assert.equal(teamReport.totals.paidPayoutNetCents, 1000 - withdrawalFees().withdrawalFeeCents);
+  assert.ok(!('gatewayCostCents' in teamReport.totals));
+  assert.match(partnerAdminCsv(teamReport), /Ana da equipe/);
+  assert.equal((await get<PartnerAdminReport>(`${reports}&attendantId=${memberId}`)).totals.count, 2);
+  assert.equal((await get<PartnerAdminReport>(`${teamAdmin}/reports?start=${yesterday}&end=${yesterday}`)).totals.count, 1);
+  for (const id of [otherMember.id, attendant.id, partner.id]) {
+    assert.equal((await call(partner.token, `${teamSales}?attendantId=${id}`)).status, 404);
+    assert.equal((await call(partner.token, `${reports}&attendantId=${id}`)).status, 404);
+  }
+  const ownReceipt = await call(partner.token, `${teamAdmin}/receipts/${oldSale.receiptId}`);
+  assert.equal(ownReceipt.status, 200);
+  assert.equal(ownReceipt.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(Buffer.from(await ownReceipt.arrayBuffer()), Buffer.from(receipt.base64, 'base64'));
+  assert.equal((await call(partner.token, `${teamAdmin}/receipts/${defaultBeehiveSale.receiptId}`)).status, 404);
+  assert.equal((await call(first.token, teamDashboard)).status, 403);
+  assert.equal((await fetch(base + teamDashboard)).status, 401);
+  assert.equal((await call(partner.token, `${teamAdmin}/sales/${newSale.id}/refund`, { amount: '5' })).status, 404);
+  assert.equal((await call(partner.token, `${teamAdmin}/payouts/manual`, { attendantId: memberId, amount: '5' })).status, 404);
+
   await store.adminSetRate(partner.id, { fee: '22', fixedFee: '4' });
   assert.equal((await recordConfirmedSale()).feeCents, 2600);
   assert.equal((await store.portal(partnerAuth)).finance.availableCents, 1400);
@@ -223,8 +279,25 @@ for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: parceiro ca
     recovered.close();
   }
 
+  const access = `${teamAdmin}/members/${memberId}/access`;
+  const renew = `${teamAdmin}/members/${memberId}/token`;
+  assert.equal((await call(otherPartner.token, access, { active: false }, 'PATCH')).status, 404);
+  assert.equal((await call(otherPartner.token, renew, {})).status, 404);
+  assert.equal((await call(partner.token, access, { active: false }, 'PATCH')).status, 200);
+  assert.equal((await call(first.token, '/api/portal')).status, 401);
+  assert.equal((await get<PartnerAdminDashboard>(teamDashboard)).attendants[0].active, false);
+  assert.equal((await call(partner.token, access, { active: true }, 'PATCH')).status, 200);
+  const renewed = await (await call(partner.token, renew, {})).json();
+  assert.equal(renewed.attendantId, memberId);
+  assert.equal((await call(first.token, '/api/portal')).status, 401);
+  assert.equal((await get<Portal>('/api/portal', renewed.token)).profile.id, memberId);
+  await store.setAttendantActive(memberId, { active: false });
+  assert.equal((await call(partner.token, access, { active: false }, 'PATCH')).status, 200);
+  assert.equal((await call(partner.token, access, { active: true }, 'PATCH')).status, 403);
+
   await store.setAttendantActive(partner.id, { active: false });
   assert.equal((await call(partner.token, path)).status, 401);
+  assert.equal((await call(partner.token, teamDashboard)).status, 401);
   assert.equal((await store.adminDashboard()).attendants.find(row => row.id === partner.id)?.canDelete, false);
   await assert.rejects(store.deleteRevokedAccount(partner.id), /atendentes vinculados/);
 });

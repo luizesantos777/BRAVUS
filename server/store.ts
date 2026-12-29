@@ -12,6 +12,7 @@ import { accountCheckouts, allocatedSaleFee, partnerTariffAt, defaultCheckoutDom
 import type { AccountKind, AdminAttendant, AdminCost, AdminDashboard, AdminSale, AdminSalesPage, AdminPayout, Checkout, CheckoutDomain, DailyCost, GatewayProviderId, GatewaySyncView, Invitation, PartnerAdsCost, PartnerFeeRule, Period, Portal, Profile, Payout, RankingEntry, ReceiptInput, Sale, SaleBatch } from '../src/domain.ts';
 import type { PartnerTeamMember, PartnerTeamRegistration } from '../src/domain.ts';
 import type { AuditAction, AuditValues } from '../src/admin-domain.ts';
+import { validateDateRange } from '../src/admin-domain.ts';
 import { appendAudit, controlsSchema } from './controls-schema.ts';
 import { exclusiveCheckoutId, isExclusiveCheckout, PARTNER_GATEWAY_SEED } from './partner-checkouts.ts';
 import { applyRequestedPartnerTariff } from './partner-tariff-migration.ts';
@@ -21,6 +22,7 @@ import { checkoutOrigins } from '../src/checkout-link.ts';
 import { saleTariffAmount } from '../src/domain.ts';
 import type { PartnerTeamView, SaleTariff } from '../src/domain.ts';
 import { effectiveTeamTariff, readTeamMarginDays, teamMarginSchema, teamSaleMargin, teamSaleMarginAfterRefund, teamTariffFloor } from './team-margins.ts';
+import { readPartnerAdminDashboard, readPartnerAdminReport } from './partner-admin.ts';
 import { normalizeReferralContact, referralCreditCents, REFERRAL_INVITE_TTL_DAYS, REFERRAL_INVITE_TOKEN_LENGTH, saoPauloCivilDay } from '../src/referral-domain.ts';
 import type { ReferralAdminView, ReferralApplicationView, ReferralApproval, ReferralEarningView, ReferralGridRow, ReferralInviteCreated, ReferralInviteState, ReferralInviteView, ReferralMyView, ReferralPilotState, ReferralPublicInvite, ReferralRuleState, ReferralRuleView, ReferralBalances, ReferralBeneficiaryBalance, ReferralPayoutSettings, ReferralPayoutView, ReferralCostSettings, ReferralReconciliationRow } from '../src/referral-domain.ts';
 
@@ -464,17 +466,24 @@ export class PortalStore {
       return { attendants, payouts, checkouts: await new PortalStore(db, this.gatewayConfig, this.gatewaySyncView).checkouts(), costs: costs.slice(0, 100), pendingSalesCount: sales.filter(sale => sale.status === 'pending').length, todayAdsCents: costs.filter(cost => cost.date === today).reduce((sum, cost) => sum + cost.adsCents, 0), ...(this.gatewaySyncView ? { gatewaySync: this.gatewaySyncView } : {}), ...(this.gatewayConfig ? { gatewayProviders: this.gatewayConfig.providers.map(({ id, configured, excluded, pausedUntil }) => ({ id, configured, excluded, pausedUntil })) } : {}) };
     }, 'read');
   }
-  async adminSales(status = 'pending', attendantId = '', pageValue = '1'): Promise<AdminSalesPage> {
+  async adminSales(status = 'pending', attendantId = '', pageValue = '1', team?: Authenticated): Promise<AdminSalesPage> {
     if (!['pending', 'approved', 'rejected', 'all'].includes(status) || !/^\d{1,6}$/.test(pageValue) || Number(pageValue) < 1 || attendantId.length > 100) invalid('Filtro de vendas inválido.');
     const page = Number(pageValue), pageSize = 50;
-    const where = "WHERE (? = 'all' OR s.status = ?) AND (? = '' OR s.attendant_id = ?)";
-    const args = [status, status, attendantId, attendantId];
+    const teamFilter = team ? " AND EXISTS (SELECT 1 FROM partner_team_members m JOIN attendants member ON member.id = m.attendant_id WHERE m.attendant_id = s.attendant_id AND m.partner_id = ? AND member.account_kind = 'attendant')" : '';
+    const where = "WHERE (? = 'all' OR s.status = ?) AND (? = '' OR s.attendant_id = ?)" + teamFilter;
+    const args = [status, status, attendantId, attendantId, ...(team ? [team.id] : [])];
     return this.sql.transaction(async database => {
+      if (team) {
+        const scoped = new PortalStore(database);
+        if (attendantId) await scoped.requireTeamMember(team, attendantId);
+        else await scoped.teamPartner(team);
+      }
       const total = Number((await database.prepare('SELECT COUNT(*) AS count FROM sales s ' + where).get(...args))!.count);
-      const sales = (await database.prepare(`SELECT s.id, s.attendant_id AS attendantId, a.name AS attendantName, a.account_kind AS accountKind, s.date, s.time, s.checkout_id AS checkoutId, s.checkout_name AS checkoutName, s.amount_cents AS amountCents, s.fee_cents AS feeCents, s.gateway_cost_cents AS gatewayCostCents, s.attendant_fee_cents AS attendantFeeCents, s.commission_bps AS commissionBps, s.commission_mode AS commissionMode, s.note, s.receipt_id AS receiptId, s.created_at AS createdAt, s.status, s.review_note AS reviewNote, s.reviewed_at AS reviewedAt, (SELECT e.created_at FROM audit_events e WHERE e.target_id = s.id AND e.action = 'sale.cancelled' LIMIT 1) AS cancelledAt FROM sales s JOIN attendants a ON a.id = s.attendant_id ${where} ORDER BY s.created_at DESC, s.id LIMIT ? OFFSET ?`).all(...args, pageSize, (page - 1) * pageSize)) as unknown as AdminSale[];
+      const gatewayCost = team ? '' : 's.gateway_cost_cents AS gatewayCostCents,';
+      const sales = (await database.prepare(`SELECT s.id, s.attendant_id AS attendantId, a.name AS attendantName, a.account_kind AS accountKind, s.date, s.time, s.checkout_id AS checkoutId, s.checkout_name AS checkoutName, s.amount_cents AS amountCents, s.fee_cents AS feeCents, ${gatewayCost} s.attendant_fee_cents AS attendantFeeCents, s.commission_bps AS commissionBps, s.commission_mode AS commissionMode, s.note, s.receipt_id AS receiptId, s.created_at AS createdAt, s.status, s.review_note AS reviewNote, s.reviewed_at AS reviewedAt, (SELECT e.created_at FROM audit_events e WHERE e.target_id = s.id AND e.action = 'sale.cancelled' LIMIT 1) AS cancelledAt FROM sales s JOIN attendants a ON a.id = s.attendant_id ${where} ORDER BY s.created_at DESC, s.id LIMIT ? OFFSET ?`).all(...args, pageSize, (page - 1) * pageSize)) as unknown as AdminSale[];
       // The compact expression index narrows candidates; the full bytes must also
       // match. Names, amounts, MIME labels and image prefixes alone never flag a sale.
-      if (sales.length) {
+      if (sales.length && !team) {
         const matches = await database.prepare(`WITH receipt_matches AS (
           SELECT source.id AS sourceSaleId, related.id, owner.name AS attendantName, related.date, related.time, related.amount_cents AS amountCents, related.status,
             COUNT(*) OVER (PARTITION BY source.id) AS total,
@@ -554,8 +563,9 @@ export class PortalStore {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return invalid('Dados inválidos.');
     return input as Record<string, unknown>;
   }
-  async rotateToken(id: string, actor = systemActor): Promise<Invitation> {
+  async rotateToken(id: string, actor = systemActor, team?: Authenticated): Promise<Invitation> {
     return this.withTransaction(async store => {
+    const author = team ? await store.requireTeamMember(team, id) : actor;
     const row = (await store.sql.prepare('SELECT name, active, account_kind FROM attendants WHERE id = ?').get(id));
     if (!row) throw new PortalError(404, 'Atendente não encontrado.');
     if (row.active !== 1) invalid('Reative o atendente antes de gerar um novo token.');
@@ -563,19 +573,28 @@ export class PortalStore {
     const token = `${accountKind === 'partner' ? 'par' : 'atd'}_${randomBytes(32).toString('base64url')}`;
     (await store.sql.prepare('UPDATE attendants SET token_hash = ? WHERE id = ?').run(tokenHash(token), id));
     (await store.sql.prepare('DELETE FROM push_subscriptions WHERE attendant_id = ?').run(id));
-    await store.audit(actor, 'attendant.token_rotated', id, String(row.name), null, { renewed: true });
+    await store.audit(author, 'attendant.token_rotated', id, String(row.name), null, { renewed: true });
     return { attendantId: id, name: String(row.name), token, accountKind };
     });
   }
-  async setAttendantActive(id: string, input: unknown, actor = systemActor) {
+  async setAttendantActive(id: string, input: unknown, actor = systemActor, team?: Authenticated) {
     const data = this.adminFields(input);
     if (typeof data.active !== 'boolean') invalid('Informe se o acesso deve ficar ativo ou revogado.');
     return this.withTransaction(async store => {
+    const author = team ? await store.requireTeamMember(team, id) : actor;
     const before = await store.sql.prepare('SELECT name, active FROM attendants WHERE id = ?').get(id);
+    if (team && before) {
+      if ((before.active === 1) === data.active) return;
+      if (data.active) {
+        const restriction = await store.sql.prepare(`SELECT actor_id FROM audit_events WHERE target_id = ?
+          AND action = 'attendant.access_changed' ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(id);
+        if (restriction?.actor_id !== author.id) throw new PortalError(403, 'A administração da Omega precisa reativar este acesso.');
+      }
+    }
     const result = (await store.sql.prepare('UPDATE attendants SET active = ? WHERE id = ?').run(data.active ? 1 : 0, id));
     if (!result.changes) throw new PortalError(404, 'Atendente não encontrado.');
     if (!data.active) (await store.sql.prepare('DELETE FROM push_subscriptions WHERE attendant_id = ?').run(id));
-    await store.audit(actor, 'attendant.access_changed', id, String(before!.name), { active: before!.active === 1 }, { active: data.active as boolean });
+    await store.audit(author, 'attendant.access_changed', id, String(before!.name), { active: before!.active === 1 }, { active: data.active as boolean });
     });
   }
   async deleteRevokedAccount(id: string, actor = systemActor) {
@@ -748,6 +767,36 @@ export class PortalStore {
     const row = await this.sql.prepare("SELECT name, partner_fee_rules FROM attendants WHERE id = ? AND active = 1 AND account_kind = 'partner'").get(auth.id);
     if (!row) throw new PortalError(403, 'A gestão da equipe é exclusiva de parceiros ativos.');
     return { id: auth.id, name: String(row.name), rules: JSON.parse(String(row.partner_fee_rules)) };
+  }
+  private async requireTeamMember(auth: Authenticated, id: string): Promise<AuditActor> {
+    const partner = await this.teamPartner(auth);
+    const member = await this.sql.prepare(`SELECT 1 FROM partner_team_members m JOIN attendants a ON a.id = m.attendant_id
+      WHERE m.partner_id = ? AND m.attendant_id = ? AND a.account_kind = 'attendant'`).get(partner.id, id);
+    if (!member) throw new PortalError(404, 'Atendente não encontrado na sua equipe.');
+    return partner;
+  }
+  async partnerAdminDashboard(auth: Authenticated) {
+    return this.sql.transaction(async db => {
+      const partner = await new PortalStore(db).teamPartner(auth);
+      return readPartnerAdminDashboard(db, partner.id, teamTariffFloor(partner.rules));
+    }, 'read');
+  }
+  async partnerAdminReport(auth: Authenticated, start: string, end: string, attendantId = '') {
+    try { validateDateRange(start, end); } catch (error) { return invalid((error as Error).message); }
+    return this.sql.transaction(async db => {
+      const store = new PortalStore(db);
+      const partner = attendantId ? await store.requireTeamMember(auth, attendantId) : await store.teamPartner(auth);
+      return readPartnerAdminReport(db, partner.id, start, end, attendantId);
+    }, 'read');
+  }
+  async partnerTeamReceipt(auth: Authenticated, id: string) {
+    return this.sql.transaction(async db => {
+      const partner = await new PortalStore(db).teamPartner(auth);
+      const row = await db.prepare(`SELECT r.mime, r.bytes FROM receipts r JOIN partner_team_members m ON m.attendant_id = r.attendant_id
+        JOIN attendants a ON a.id = r.attendant_id WHERE r.id = ? AND m.partner_id = ? AND a.account_kind = 'attendant'`).get(id, partner.id);
+      if (!row) throw new PortalError(404, 'Comprovante não encontrado.');
+      return { mime: String(row.mime), bytes: row.bytes as Uint8Array };
+    }, 'read');
   }
   private async teamOwner(attendantId: string): Promise<{ id: string; rules: PartnerFeeRule[] } | null> {
     const row = await this.sql.prepare(`SELECT a.id, a.partner_fee_rules FROM partner_team_members m

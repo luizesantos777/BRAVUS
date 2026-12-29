@@ -38,28 +38,41 @@ function TeamRateFields({ values, minimum, onChange }: { values: RateFields; min
   </div>;
 }
 
-export default function PartnerTeam({ client, notify }: { client: PortalClient; notify: (notice: Notice) => void }) {
+export default function PartnerTeam({ client, notify, onChange, viewBalances, refreshKey }: {
+  client: PortalClient;
+  notify: (notice: Notice) => void;
+  onChange: () => void;
+  viewBalances: (id: string) => void;
+  refreshKey: number;
+}) {
   const [team, setTeam] = useState<PartnerTeamView | null>(null);
   const [name, setName] = useState('');
   const [newRates, setNewRates] = useState(initialRates);
   const [editing, setEditing] = useState<{ member: PartnerTeamMember; values: RateFields } | null>(null);
   const [rateError, setRateError] = useState('');
-  const [created, setCreated] = useState<PartnerTeamRegistration | null>(null);
+  const [created, setCreated] = useState<(PartnerTeamRegistration & { renewed?: boolean }) | null>(null);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
-  const [saving, setSaving] = useState<'registration' | 'rate' | null>(null);
+  const [saving, setSaving] = useState<'registration' | 'rate' | 'access' | 'link' | null>(null);
   const submission = useRef<{ name: string; key: string } | null>(null);
   const accessInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (created?.renewed) accessInput.current?.focus();
+  }, [created]);
+
+  useEffect(() => {
     let active = true;
     client.partnerTeam().then(view => {
-      if (active) setTeam(view);
+      if (active) {
+        setTeam(view);
+        setError('');
+      }
     }).catch((cause: Error) => {
       if (active) setError(cause.message);
     });
     return () => { active = false; };
-  }, [client, retry]);
+  }, [client, retry, refreshKey]);
 
   async function register(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -75,6 +88,7 @@ export default function PartnerTeam({ client, notify }: { client: PortalClient; 
       setName('');
       setNewRates(initialRates);
       submission.current = null;
+      onChange();
     } catch (cause) {
       setError((cause as Error).message);
     } finally {
@@ -94,8 +108,39 @@ export default function PartnerTeam({ client, notify }: { client: PortalClient; 
       setTeam(current => current && { ...current, members: current.members.map(member => member.id === updated.id ? { ...member, ...updated } : member) });
       setEditing(null);
       notify({ text: 'Taxa e comissão atualizadas.' });
+      onChange();
     } catch (cause) {
       setRateError((cause as Error).message);
+    } finally {
+      setSaving(null);
+    }
+  }
+
+  async function changeAccess(member: PartnerTeamMember) {
+    if (saving || !window.confirm(`${member.active ? 'Revogar' : 'Reativar'} o acesso de ${member.name}?`)) return;
+    const active = !member.active;
+    setSaving('access');
+    try {
+      await client.setTeamMemberActive(member.id, active);
+      setTeam(current => current && { ...current, members: current.members.map(item => item.id === member.id ? { ...item, active } : item) });
+      if (!active) setCreated(current => current?.member.id === member.id ? null : current);
+      notify({ text: active ? 'Acesso reativado.' : 'Acesso revogado.' });
+      onChange();
+    } catch (cause) {
+      notify({ text: (cause as Error).message, error: true });
+    } finally {
+      setSaving(null);
+    }
+  }
+
+  async function renewLink(member: PartnerTeamMember) {
+    if (saving || !window.confirm(`Gerar um novo link para ${member.name}? O link anterior deixará de funcionar.`)) return;
+    setSaving('link');
+    try {
+      const invite = await client.renewTeamMemberLink(member.id);
+      setCreated({ member, token: invite.token, renewed: true });
+    } catch (cause) {
+      notify({ text: (cause as Error).message, error: true });
     } finally {
       setSaving(null);
     }
@@ -114,7 +159,7 @@ export default function PartnerTeam({ client, notify }: { client: PortalClient; 
   }
 
   return <section className="panel" aria-labelledby="partner-team-title" aria-busy={!team && !error}>
-    <div className="section-title"><Users size={17} /><h2 id="partner-team-title">Minha equipe</h2></div>
+    <div className="section-title"><Users size={17} /><h2 id="partner-team-title">Atendentes da equipe</h2></div>
     <p className="section-description">Cadastre seus atendentes e entregue a cada um seu link individual de acesso.</p>
     {error && <p className="form-error" role="alert">{error}</p>}
     {!team && (error
@@ -132,7 +177,7 @@ export default function PartnerTeam({ client, notify }: { client: PortalClient; 
         </fieldset>
       </form>
       {created && <section className="checkout-card" aria-labelledby="team-access-title">
-        <div className="checkout-heading"><Link2 size={17} /><div role="status"><h3 id="team-access-title">Atendente cadastrado</h3><p><strong>{created.member.name}</strong> já está na sua equipe.</p></div></div>
+        <div className="checkout-heading"><Link2 size={17} /><div role="status"><h3 id="team-access-title">{created.renewed ? 'Novo link de acesso' : 'Atendente cadastrado'}</h3><p><strong>{created.member.name}</strong> já está na sua equipe.</p></div></div>
         {link ? <>
           <p className="section-description">Copie o link agora e envie apenas ao atendente.</p>
           <div className="checkout-controls">
@@ -140,7 +185,7 @@ export default function PartnerTeam({ client, notify }: { client: PortalClient; 
             <input id="team-access-link" ref={accessInput} value={link} readOnly onFocus={event => event.currentTarget.select()} />
             <button type="button" className="button secondary" onClick={() => void copyLink()}><Copy size={14} />Copiar link</button>
           </div>
-        </> : <p className="section-description">A administração da Omega pode gerar um novo link de acesso para este cadastro.</p>}
+        </> : <p className="section-description">Use “Novo link” no cadastro do atendente para gerar outro link de acesso.</p>}
       </section>}
       <h3 className="partner-team-list-title">Seus atendentes</h3>
       {team.members.length ? <ul className="partner-team-list">
@@ -159,6 +204,9 @@ export default function PartnerTeam({ client, notify }: { client: PortalClient; 
                 setRateError('');
                 setEditing({ member, values: memberRates(member) });
               }}>Editar taxas</button>
+              <button type="button" className="button secondary" disabled={!!saving} onClick={() => viewBalances(member.id)}>Faturamento e repasses</button>
+              {member.active && <button type="button" className="button secondary" disabled={!!saving} onClick={() => void renewLink(member)}>Novo link</button>}
+              <button type="button" className="button secondary" disabled={!!saving} onClick={() => void changeAccess(member)}>{member.active ? 'Revogar acesso' : 'Reativar acesso'}</button>
             </div>
           </div>
           {editing?.member.id === member.id && <form className="admin-form partner-team-rate-editor" onSubmit={saveRates} aria-label={`Editar taxas de ${member.name}`}>

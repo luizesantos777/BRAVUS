@@ -553,6 +553,152 @@ async function openDatabase(source) {
 // server/store.ts
 import { createHash, randomBytes, randomUUID as randomUUID2 } from "node:crypto";
 
+// src/admin-domain.ts
+var auditActions = {
+  "gateway.reconciled": "Saque confirmado pela Beehive",
+  "sale.approved": "Venda aprovada",
+  "sale.rejected": "Venda recusada",
+  "sale.cancelled": "Aprova\xE7\xE3o da venda cancelada",
+  "sales.submitted": "Vendas lan\xE7adas",
+  "costs.updated": "Custos alterados",
+  "partner.ads_updated": "ADS pr\xF3prio do parceiro alterado",
+  "checkout.updated": "Taxas alteradas",
+  "payout.paid": "Repasse confirmado",
+  "payout.cancelled": "Repasse cancelado",
+  "attendant.created": "Atendente cadastrado",
+  "attendant.access_changed": "Acesso alterado",
+  "attendant.token_rotated": "Token renovado",
+  "attendant.deleted": "Cadastro revogado exclu\xEDdo",
+  "attendant.routing_updated": "Checkout e gateway da conta alterados",
+  "attendant.rule_updated": "Regra financeira da conta alterada",
+  "partner.sale_repriced": "Taxa da venda do parceiro recalculada",
+  "partner.sale_tariff_updated": "Venda do parceiro atualizada para 12% + R$ 2,00",
+  "partner.gateway_cost_recorded": "Custo do gateway do parceiro registrado",
+  "partner.tariff_changed": "Taxa individual do parceiro alterada com vig\xEAncia",
+  "partner.team_margin_refunded": "Margem da equipe ajustada por estorno",
+  "partner.dated_sale_repriced": "Venda atualizada pela taxa individual vigente",
+  "referral.invite_created": "Convite de indica\xE7\xE3o criado",
+  "referral.invite_revoked": "Convite de indica\xE7\xE3o revogado",
+  "referral.application_submitted": "Solicita\xE7\xE3o de indica\xE7\xE3o enviada",
+  "referral.approved": "Indica\xE7\xE3o aprovada",
+  "referral.rejected": "Indica\xE7\xE3o recusada",
+  "referral.pilot_updated": "Piloto de indica\xE7\xE3o atualizado",
+  "referral.rule_published": "Taxa de indica\xE7\xE3o publicada",
+  "referral.credited": "Cr\xE9dito de indica\xE7\xE3o lan\xE7ado",
+  "referral.refund_recorded": "Estorno de indica\xE7\xE3o registrado",
+  "referral.reversed": "Cr\xE9dito de indica\xE7\xE3o revertido",
+  "referral.payout_reserved": "Reserva de repasse de indica\xE7\xE3o criada",
+  "referral.payout_confirmed": "Repasse de indica\xE7\xE3o confirmado",
+  "referral.payout_cancelled": "Reserva de repasse de indica\xE7\xE3o cancelada",
+  "referral.payout_reviewed": "Reserva de repasse devolvida \xE0 revis\xE3o",
+  "referral.payout_settings_updated": "Configura\xE7\xE3o de repasse de indica\xE7\xE3o atualizada",
+  "referral.cost_cap_updated": "Teto de custo do incentivo atualizado"
+};
+function validateDateRange(start, end) {
+  if (!validDate(start) || !validDate(end) || start > end || end > businessToday()) throw new Error("Informe um per\xEDodo v\xE1lido, com in\xEDcio at\xE9 o fim e sem datas futuras.");
+}
+function financialReport(input, start, end, attendantId = "") {
+  validateDateRange(start, end);
+  const inside = (date) => date >= start && date <= end;
+  const empty = () => ({ count: 0, pendingCount: 0, rejectedCount: 0, grossCents: 0, gatewayFeeCents: 0, gatewayCostCents: 0, commissionCents: 0, adsCents: 0, adjustmentsCents: 0, netCommissionCents: 0, paidPayoutCents: 0, paidPayoutNetCents: 0, withdrawalGatewayFeeCents: 0, attendantWithdrawalFeeCents: 0, businessWithdrawalFeeCents: 0, businessProfitCents: 0, cashMovementCents: 0 });
+  const rows2 = new Map(input.attendants.filter((a) => !attendantId || a.id === attendantId).map((a) => [a.id, { ...empty(), attendantId: a.id, attendantName: a.name, accountKind: a.accountKind }]));
+  const marginsOnSales = /* @__PURE__ */ new Map();
+  const marginsByPartner = /* @__PURE__ */ new Map();
+  for (const sale of input.sales) {
+    const row = rows2.get(sale.attendantId);
+    if (!row || !inside(sale.date)) continue;
+    if (sale.status === "pending") {
+      row.pendingCount++;
+      continue;
+    }
+    if (sale.status === "rejected") {
+      row.rejectedCount++;
+      continue;
+    }
+    row.count++;
+    row.grossCents += sale.amountCents;
+    row.gatewayFeeCents += sale.feeCents;
+    row.gatewayCostCents += reportingGatewayCost(sale.amountCents);
+    row.commissionCents += saleEarnings(sale);
+    if (sale.teamMarginCents) marginsOnSales.set(sale.attendantId, (marginsOnSales.get(sale.attendantId) ?? 0) + sale.teamMarginCents);
+  }
+  for (const margin of input.teamMargins ?? []) {
+    const row = rows2.get(margin.partnerId);
+    if (row?.accountKind === "partner" && inside(margin.date)) marginsByPartner.set(row.attendantId, (marginsByPartner.get(row.attendantId) ?? 0) + margin.amountCents);
+  }
+  for (const cost2 of input.costs) {
+    const row = rows2.get(cost2.attendantId);
+    if (!row || !inside(cost2.date)) continue;
+    row.adsCents += cost2.adsCents;
+    row.adjustmentsCents += cost2.withdrawalFeeCents;
+  }
+  for (const payout of input.payouts) {
+    const row = rows2.get(payout.attendantId);
+    if (!row || payout.status !== "paid" || !inside(businessToday(new Date(payout.paidAt ?? payout.requestedAt)))) continue;
+    row.paidPayoutCents += payout.amountCents;
+    row.paidPayoutNetCents += payoutNet(payout);
+    row.withdrawalGatewayFeeCents += payout.gatewayFeeCents ?? 0;
+    row.attendantWithdrawalFeeCents += payout.withdrawalFeeCents ?? 0;
+  }
+  const ownAds = /* @__PURE__ */ new Map();
+  for (const cost2 of input.partnerAds ?? []) if (inside(cost2.date) && rows2.get(cost2.attendantId)?.accountKind === "partner") ownAds.set(cost2.attendantId, (ownAds.get(cost2.attendantId) ?? 0) + cost2.adsCents);
+  let partnerEarnings = 0, partnerChargedAds = 0, partnerOwnAds = 0;
+  const totals = empty();
+  for (const row of rows2.values()) {
+    row.businessWithdrawalFeeCents = row.withdrawalGatewayFeeCents - row.attendantWithdrawalFeeCents;
+    const debitAds = row.accountKind === "partner" ? 0 : row.adsCents;
+    row.businessProfitCents = row.grossCents - row.gatewayCostCents - row.commissionCents - (marginsOnSales.get(row.attendantId) ?? 0) - row.businessWithdrawalFeeCents;
+    row.commissionCents += marginsByPartner.get(row.attendantId) ?? 0;
+    row.netCommissionCents = row.commissionCents - debitAds - row.adjustmentsCents - row.attendantWithdrawalFeeCents;
+    row.cashMovementCents = row.grossCents - row.gatewayCostCents - debitAds - row.adjustmentsCents - row.paidPayoutNetCents - row.withdrawalGatewayFeeCents;
+    if (row.accountKind === "partner") {
+      row.marketing = calculateMarketingSummary(row.commissionCents, row.adsCents, ownAds.get(row.attendantId) ?? 0);
+      partnerEarnings += row.commissionCents;
+      partnerChargedAds += row.adsCents;
+      partnerOwnAds += row.marketing.ownAdsCents;
+    }
+    for (const key of Object.keys(totals)) totals[key] += row[key];
+  }
+  const gatewayWithdrawals = attendantId ? void 0 : { count: 0, amountCents: 0, feeCents: 0, missingFees: 0 };
+  if (gatewayWithdrawals) {
+    for (const transfer of input.gatewayWithdrawals ?? []) {
+      if (!inside(businessToday(new Date(transfer.createdAt)))) continue;
+      gatewayWithdrawals.count++;
+      gatewayWithdrawals.amountCents += Number(transfer.amountCents);
+      if (transfer.feeCents == null) gatewayWithdrawals.missingFees++;
+      else gatewayWithdrawals.feeCents += Number(transfer.feeCents);
+    }
+    totals.businessProfitCents -= gatewayWithdrawals.feeCents;
+    totals.cashMovementCents -= gatewayWithdrawals.feeCents;
+  }
+  return { start, end, gatewayWithdrawals, generatedAt: (/* @__PURE__ */ new Date()).toISOString(), totals, marketing: calculateMarketingSummary(partnerEarnings, partnerChargedAds, partnerOwnAds), attendants: [...rows2.values()].sort((a, b) => a.attendantName.localeCompare(b.attendantName, "pt-BR")) };
+}
+function financialCsv(report) {
+  const text = (value) => '"' + (/^[\s]*[=+\-@]/.test(value) ? "'" + value : value).replaceAll('"', '""') + '"';
+  const headings = ["Atendente", "In\xEDcio", "Fim", "Vendas aprovadas", "Faturamento", "Taxas de venda", "Comiss\xE3o ap\xF3s taxas de venda", "ADS", "Ajustes", "Parte do atendente no saque", "Valor gerado para repasse", "Repasses brutos pagos", "PIX l\xEDquido pago", "Taxa total de saque", "Parte BRAVUS no saque", "Lucro BRAVUS", "Movimenta\xE7\xE3o de caixa", "ADS pr\xF3prios do parceiro (controle)", "ADS totais do parceiro (controle)", "Lucro do parceiro ap\xF3s ADS", "ROI do parceiro (%)", "Custo real do gateway", "Saques pagos do gateway", "Valor transferido", "Tarifas de saque do gateway", "Saques sem tarifa informada"];
+  const withdrawals = report.gatewayWithdrawals;
+  const decimal = (cents2) => (cents2 / 100).toFixed(2).replace(".", ",");
+  const row = (name, values, marketing) => [
+    text(name),
+    report.start,
+    report.end,
+    values.count,
+    ...["grossCents", "gatewayFeeCents", "commissionCents", "adsCents", "adjustmentsCents", "attendantWithdrawalFeeCents", "netCommissionCents", "paidPayoutCents", "paidPayoutNetCents", "withdrawalGatewayFeeCents", "businessWithdrawalFeeCents", "businessProfitCents", "cashMovementCents"].map((key) => (values[key] / 100).toFixed(2).replace(".", ",")),
+    ...["ownAdsCents", "totalAdsCents", "profitCents"].map((key) => marketing ? (marketing[key] / 100).toFixed(2).replace(".", ",") : ""),
+    marketing?.roiPercent == null ? "" : marketing.roiPercent.toFixed(2).replace(".", ","),
+    decimal(values.gatewayCostCents ?? values.gatewayFeeCents),
+    ...values === report.totals && withdrawals ? [withdrawals.count, decimal(withdrawals.amountCents), decimal(withdrawals.feeCents), withdrawals.missingFees] : ["", "", "", ""]
+  ].join(";");
+  return "\uFEFF" + [headings.map(text).join(";"), ...report.attendants.map((a) => row(a.attendantName, a, a.marketing)), row("TOTAL", report.totals, report.marketing)].join("\r\n") + "\r\n";
+}
+function referralPayoutsCsv(payouts) {
+  const text = (value) => '"' + (/^[\s]*[=+\-@]/.test(value) ? "'" + value : value).replaceAll('"', '""') + '"';
+  const stateLabel = (state) => state === "confirmed" ? "Pago" : state === "cancelled" ? "Cancelado" : state === "review" ? "Em revis\xE3o" : "Reservado";
+  const cents2 = (value) => (value / 100).toFixed(2).replace(".", ",");
+  const headings = ["Indicador", "Valor", "Estado", "Refer\xEAncia externa", "Comprovante", "Respons\xE1vel", "Destino", "Lote", "Reservado em", "Confirmado em"];
+  return "\uFEFF" + [headings.map(text).join(";"), ...payouts.map((payout) => [text(payout.beneficiaryName), cents2(payout.amountCents), text(stateLabel(payout.state)), text(payout.externalReference ?? ""), text(payout.receiptNote), text(payout.responsible), text(payout.destination), text(payout.batchId), payout.reservedAt, payout.confirmedAt ?? ""].join(";"))].join("\r\n") + "\r\n";
+}
+
 // server/partner-checkouts.ts
 var PARTNER_GATEWAY_SEED = {
   migration: "exclusive-partner-gateway-2026-11-06-v1",
@@ -706,6 +852,100 @@ async function readTeamMarginDays(db, partnerId = "", start = "", end = "") {
     WHERE s.status = 'approved' AND m.margin_cents > 0${partnerFilter}${dateFilter}
     GROUP BY m.partner_id, s.date`).all(...params);
   return rows2.map((row) => ({ partnerId: String(row.partnerId), date: String(row.date), amountCents: Number(row.amountCents) }));
+}
+
+// src/partner-admin-domain.ts
+function partnerAdminReport(report) {
+  const fields2 = (values) => ({
+    count: values.count,
+    grossCents: values.grossCents,
+    commissionCents: values.commissionCents,
+    adsCents: values.adsCents,
+    adjustmentsCents: values.adjustmentsCents,
+    netCommissionCents: values.netCommissionCents,
+    paidPayoutNetCents: values.paidPayoutNetCents
+  });
+  return {
+    start: report.start,
+    end: report.end,
+    totals: fields2(report.totals),
+    attendants: report.attendants.map(({ attendantId, attendantName, ...values }) => ({
+      attendantId,
+      attendantName,
+      ...fields2(values)
+    }))
+  };
+}
+
+// server/partner-admin.ts
+async function readTeamFinance(db, partnerId, filter) {
+  const accountFilter = filter?.attendantId ? " AND a.id = ?" : "";
+  const scope = `FROM attendants a JOIN partner_team_members m ON m.attendant_id = a.id
+    WHERE m.partner_id = ? AND a.account_kind = 'attendant'${accountFilter}`;
+  const scopeValues = filter?.attendantId ? [partnerId, filter.attendantId] : [partnerId];
+  const accounts = await db.prepare(`SELECT a.id, a.name, a.active, a.account_kind AS accountKind,
+    a.commission_bps AS commissionBps, a.created_at AS createdAt
+    ${scope} ORDER BY a.name, a.id`).all(...scopeValues);
+  const members = "attendant_id IN (SELECT a.id " + scope + ")";
+  const period = filter ? " AND date BETWEEN ? AND ?" : "";
+  const datedValues = filter ? [...scopeValues, filter.start, filter.end] : scopeValues;
+  const sales = await db.prepare(`SELECT attendant_id AS attendantId, date, status, amount_cents AS amountCents,
+    fee_cents AS feeCents, attendant_fee_cents AS attendantFeeCents, commission_bps AS commissionBps,
+    commission_mode AS commissionMode FROM sales WHERE ${members}${period}`).all(...datedValues);
+  const costs = await db.prepare(`SELECT attendant_id AS attendantId, date, ads_cents AS adsCents,
+    withdrawal_fee_cents AS withdrawalFeeCents FROM costs WHERE ${members}${period} ORDER BY date DESC`).all(...datedValues);
+  const payoutStatus = filter ? " AND p.status = 'paid'" : "";
+  const payouts = await db.prepare(`SELECT p.id, p.attendant_id AS attendantId, a.name AS attendantName,
+    p.amount_cents AS amountCents, p.withdrawal_fee_cents AS withdrawalFeeCents, p.status,
+    p.requested_at AS requestedAt, p.paid_at AS paidAt
+    FROM payouts p JOIN attendants a ON a.id = p.attendant_id
+    WHERE p.${members}${payoutStatus} ORDER BY p.requested_at DESC, p.id`).all(...scopeValues);
+  const names = new Map(accounts.map((row) => [String(row.id), String(row.name)]));
+  return {
+    accounts,
+    sales,
+    payouts,
+    costs: costs.map((row) => ({
+      attendantId: String(row.attendantId),
+      attendantName: names.get(String(row.attendantId)) ?? "",
+      date: String(row.date),
+      adsCents: Number(row.adsCents),
+      withdrawalFeeCents: Number(row.withdrawalFeeCents)
+    }))
+  };
+}
+async function readPartnerAdminDashboard(db, partnerId, minimum) {
+  const { accounts, sales, costs, payouts } = await readTeamFinance(db, partnerId);
+  const today = businessToday();
+  const attendants = accounts.map((row) => {
+    const id = String(row.id);
+    const records = sales.filter((sale) => sale.attendantId === id);
+    const { gatewayFeeCents: _gatewayFee, businessGatewayFeeCents: _businessFee, businessShareCents: _businessShare, ...finance } = calculateFinance(records, costs.filter((cost2) => cost2.attendantId === id), payouts.filter((payout) => payout.attendantId === id), "all", today, "attendant");
+    return {
+      id,
+      name: String(row.name),
+      accountKind: "attendant",
+      active: row.active === 1,
+      commissionBps: Number(row.commissionBps),
+      createdAt: String(row.createdAt),
+      salesCount: records.length,
+      grossCents: finance.grossCents,
+      finance,
+      teamRateMinimum: minimum
+    };
+  });
+  return {
+    attendants,
+    payouts,
+    costs: costs.slice(0, 100),
+    pendingSalesCount: sales.filter((sale) => sale.status === "pending").length,
+    todayAdsCents: costs.filter((cost2) => cost2.date === today).reduce((total, cost2) => total + cost2.adsCents, 0)
+  };
+}
+async function readPartnerAdminReport(db, partnerId, start, end, attendantId) {
+  const { accounts, sales, costs, payouts } = await readTeamFinance(db, partnerId, { start, end, attendantId });
+  const attendants = accounts.map((row) => ({ id: String(row.id), name: String(row.name), accountKind: "attendant" }));
+  return partnerAdminReport(financialReport({ attendants, sales, costs, payouts }, start, end, attendantId));
 }
 
 // src/referral-domain.ts
@@ -1150,15 +1390,22 @@ var PortalStore = class _PortalStore {
       return { attendants, payouts, checkouts: await new _PortalStore(db, this.gatewayConfig, this.gatewaySyncView).checkouts(), costs: costs.slice(0, 100), pendingSalesCount: sales.filter((sale) => sale.status === "pending").length, todayAdsCents: costs.filter((cost2) => cost2.date === today).reduce((sum, cost2) => sum + cost2.adsCents, 0), ...this.gatewaySyncView ? { gatewaySync: this.gatewaySyncView } : {}, ...this.gatewayConfig ? { gatewayProviders: this.gatewayConfig.providers.map(({ id, configured, excluded, pausedUntil }) => ({ id, configured, excluded, pausedUntil })) } : {} };
     }, "read");
   }
-  async adminSales(status = "pending", attendantId = "", pageValue = "1") {
+  async adminSales(status = "pending", attendantId = "", pageValue = "1", team) {
     if (!["pending", "approved", "rejected", "all"].includes(status) || !/^\d{1,6}$/.test(pageValue) || Number(pageValue) < 1 || attendantId.length > 100) invalid("Filtro de vendas inv\xE1lido.");
     const page = Number(pageValue), pageSize = 50;
-    const where = "WHERE (? = 'all' OR s.status = ?) AND (? = '' OR s.attendant_id = ?)";
-    const args = [status, status, attendantId, attendantId];
+    const teamFilter = team ? " AND EXISTS (SELECT 1 FROM partner_team_members m JOIN attendants member ON member.id = m.attendant_id WHERE m.attendant_id = s.attendant_id AND m.partner_id = ? AND member.account_kind = 'attendant')" : "";
+    const where = "WHERE (? = 'all' OR s.status = ?) AND (? = '' OR s.attendant_id = ?)" + teamFilter;
+    const args = [status, status, attendantId, attendantId, ...team ? [team.id] : []];
     return this.sql.transaction(async (database) => {
+      if (team) {
+        const scoped = new _PortalStore(database);
+        if (attendantId) await scoped.requireTeamMember(team, attendantId);
+        else await scoped.teamPartner(team);
+      }
       const total = Number((await database.prepare("SELECT COUNT(*) AS count FROM sales s " + where).get(...args)).count);
-      const sales = await database.prepare(`SELECT s.id, s.attendant_id AS attendantId, a.name AS attendantName, a.account_kind AS accountKind, s.date, s.time, s.checkout_id AS checkoutId, s.checkout_name AS checkoutName, s.amount_cents AS amountCents, s.fee_cents AS feeCents, s.gateway_cost_cents AS gatewayCostCents, s.attendant_fee_cents AS attendantFeeCents, s.commission_bps AS commissionBps, s.commission_mode AS commissionMode, s.note, s.receipt_id AS receiptId, s.created_at AS createdAt, s.status, s.review_note AS reviewNote, s.reviewed_at AS reviewedAt, (SELECT e.created_at FROM audit_events e WHERE e.target_id = s.id AND e.action = 'sale.cancelled' LIMIT 1) AS cancelledAt FROM sales s JOIN attendants a ON a.id = s.attendant_id ${where} ORDER BY s.created_at DESC, s.id LIMIT ? OFFSET ?`).all(...args, pageSize, (page - 1) * pageSize);
-      if (sales.length) {
+      const gatewayCost = team ? "" : "s.gateway_cost_cents AS gatewayCostCents,";
+      const sales = await database.prepare(`SELECT s.id, s.attendant_id AS attendantId, a.name AS attendantName, a.account_kind AS accountKind, s.date, s.time, s.checkout_id AS checkoutId, s.checkout_name AS checkoutName, s.amount_cents AS amountCents, s.fee_cents AS feeCents, ${gatewayCost} s.attendant_fee_cents AS attendantFeeCents, s.commission_bps AS commissionBps, s.commission_mode AS commissionMode, s.note, s.receipt_id AS receiptId, s.created_at AS createdAt, s.status, s.review_note AS reviewNote, s.reviewed_at AS reviewedAt, (SELECT e.created_at FROM audit_events e WHERE e.target_id = s.id AND e.action = 'sale.cancelled' LIMIT 1) AS cancelledAt FROM sales s JOIN attendants a ON a.id = s.attendant_id ${where} ORDER BY s.created_at DESC, s.id LIMIT ? OFFSET ?`).all(...args, pageSize, (page - 1) * pageSize);
+      if (sales.length && !team) {
         const matches = await database.prepare(`WITH receipt_matches AS (
           SELECT source.id AS sourceSaleId, related.id, owner.name AS attendantName, related.date, related.time, related.amount_cents AS amountCents, related.status,
             COUNT(*) OVER (PARTITION BY source.id) AS total,
@@ -1248,8 +1495,9 @@ var PortalStore = class _PortalStore {
     if (!input || typeof input !== "object" || Array.isArray(input)) return invalid("Dados inv\xE1lidos.");
     return input;
   }
-  async rotateToken(id, actor = systemActor) {
+  async rotateToken(id, actor = systemActor, team) {
     return this.withTransaction(async (store) => {
+      const author = team ? await store.requireTeamMember(team, id) : actor;
       const row = await store.sql.prepare("SELECT name, active, account_kind FROM attendants WHERE id = ?").get(id);
       if (!row) throw new PortalError(404, "Atendente n\xE3o encontrado.");
       if (row.active !== 1) invalid("Reative o atendente antes de gerar um novo token.");
@@ -1257,19 +1505,28 @@ var PortalStore = class _PortalStore {
       const token = `${accountKind === "partner" ? "par" : "atd"}_${randomBytes(32).toString("base64url")}`;
       await store.sql.prepare("UPDATE attendants SET token_hash = ? WHERE id = ?").run(tokenHash(token), id);
       await store.sql.prepare("DELETE FROM push_subscriptions WHERE attendant_id = ?").run(id);
-      await store.audit(actor, "attendant.token_rotated", id, String(row.name), null, { renewed: true });
+      await store.audit(author, "attendant.token_rotated", id, String(row.name), null, { renewed: true });
       return { attendantId: id, name: String(row.name), token, accountKind };
     });
   }
-  async setAttendantActive(id, input, actor = systemActor) {
+  async setAttendantActive(id, input, actor = systemActor, team) {
     const data = this.adminFields(input);
     if (typeof data.active !== "boolean") invalid("Informe se o acesso deve ficar ativo ou revogado.");
     return this.withTransaction(async (store) => {
+      const author = team ? await store.requireTeamMember(team, id) : actor;
       const before = await store.sql.prepare("SELECT name, active FROM attendants WHERE id = ?").get(id);
+      if (team && before) {
+        if (before.active === 1 === data.active) return;
+        if (data.active) {
+          const restriction = await store.sql.prepare(`SELECT actor_id FROM audit_events WHERE target_id = ?
+          AND action = 'attendant.access_changed' ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(id);
+          if (restriction?.actor_id !== author.id) throw new PortalError(403, "A administra\xE7\xE3o da Omega precisa reativar este acesso.");
+        }
+      }
       const result = await store.sql.prepare("UPDATE attendants SET active = ? WHERE id = ?").run(data.active ? 1 : 0, id);
       if (!result.changes) throw new PortalError(404, "Atendente n\xE3o encontrado.");
       if (!data.active) await store.sql.prepare("DELETE FROM push_subscriptions WHERE attendant_id = ?").run(id);
-      await store.audit(actor, "attendant.access_changed", id, String(before.name), { active: before.active === 1 }, { active: data.active });
+      await store.audit(author, "attendant.access_changed", id, String(before.name), { active: before.active === 1 }, { active: data.active });
     });
   }
   async deleteRevokedAccount(id, actor = systemActor) {
@@ -1439,6 +1696,40 @@ var PortalStore = class _PortalStore {
     const row = await this.sql.prepare("SELECT name, partner_fee_rules FROM attendants WHERE id = ? AND active = 1 AND account_kind = 'partner'").get(auth.id);
     if (!row) throw new PortalError(403, "A gest\xE3o da equipe \xE9 exclusiva de parceiros ativos.");
     return { id: auth.id, name: String(row.name), rules: JSON.parse(String(row.partner_fee_rules)) };
+  }
+  async requireTeamMember(auth, id) {
+    const partner = await this.teamPartner(auth);
+    const member = await this.sql.prepare(`SELECT 1 FROM partner_team_members m JOIN attendants a ON a.id = m.attendant_id
+      WHERE m.partner_id = ? AND m.attendant_id = ? AND a.account_kind = 'attendant'`).get(partner.id, id);
+    if (!member) throw new PortalError(404, "Atendente n\xE3o encontrado na sua equipe.");
+    return partner;
+  }
+  async partnerAdminDashboard(auth) {
+    return this.sql.transaction(async (db) => {
+      const partner = await new _PortalStore(db).teamPartner(auth);
+      return readPartnerAdminDashboard(db, partner.id, teamTariffFloor(partner.rules));
+    }, "read");
+  }
+  async partnerAdminReport(auth, start, end, attendantId = "") {
+    try {
+      validateDateRange(start, end);
+    } catch (error) {
+      return invalid(error.message);
+    }
+    return this.sql.transaction(async (db) => {
+      const store = new _PortalStore(db);
+      const partner = attendantId ? await store.requireTeamMember(auth, attendantId) : await store.teamPartner(auth);
+      return readPartnerAdminReport(db, partner.id, start, end, attendantId);
+    }, "read");
+  }
+  async partnerTeamReceipt(auth, id) {
+    return this.sql.transaction(async (db) => {
+      const partner = await new _PortalStore(db).teamPartner(auth);
+      const row = await db.prepare(`SELECT r.mime, r.bytes FROM receipts r JOIN partner_team_members m ON m.attendant_id = r.attendant_id
+        JOIN attendants a ON a.id = r.attendant_id WHERE r.id = ? AND m.partner_id = ? AND a.account_kind = 'attendant'`).get(id, partner.id);
+      if (!row) throw new PortalError(404, "Comprovante n\xE3o encontrado.");
+      return { mime: String(row.mime), bytes: row.bytes };
+    }, "read");
   }
   async teamOwner(attendantId) {
     const row = await this.sql.prepare(`SELECT a.id, a.partner_fee_rules FROM partner_team_members m
@@ -2449,152 +2740,6 @@ var PortalStore = class _PortalStore {
   }
 };
 
-// src/admin-domain.ts
-var auditActions = {
-  "gateway.reconciled": "Saque confirmado pela Beehive",
-  "sale.approved": "Venda aprovada",
-  "sale.rejected": "Venda recusada",
-  "sale.cancelled": "Aprova\xE7\xE3o da venda cancelada",
-  "sales.submitted": "Vendas lan\xE7adas",
-  "costs.updated": "Custos alterados",
-  "partner.ads_updated": "ADS pr\xF3prio do parceiro alterado",
-  "checkout.updated": "Taxas alteradas",
-  "payout.paid": "Repasse confirmado",
-  "payout.cancelled": "Repasse cancelado",
-  "attendant.created": "Atendente cadastrado",
-  "attendant.access_changed": "Acesso alterado",
-  "attendant.token_rotated": "Token renovado",
-  "attendant.deleted": "Cadastro revogado exclu\xEDdo",
-  "attendant.routing_updated": "Checkout e gateway da conta alterados",
-  "attendant.rule_updated": "Regra financeira da conta alterada",
-  "partner.sale_repriced": "Taxa da venda do parceiro recalculada",
-  "partner.sale_tariff_updated": "Venda do parceiro atualizada para 12% + R$ 2,00",
-  "partner.gateway_cost_recorded": "Custo do gateway do parceiro registrado",
-  "partner.tariff_changed": "Taxa individual do parceiro alterada com vig\xEAncia",
-  "partner.team_margin_refunded": "Margem da equipe ajustada por estorno",
-  "partner.dated_sale_repriced": "Venda atualizada pela taxa individual vigente",
-  "referral.invite_created": "Convite de indica\xE7\xE3o criado",
-  "referral.invite_revoked": "Convite de indica\xE7\xE3o revogado",
-  "referral.application_submitted": "Solicita\xE7\xE3o de indica\xE7\xE3o enviada",
-  "referral.approved": "Indica\xE7\xE3o aprovada",
-  "referral.rejected": "Indica\xE7\xE3o recusada",
-  "referral.pilot_updated": "Piloto de indica\xE7\xE3o atualizado",
-  "referral.rule_published": "Taxa de indica\xE7\xE3o publicada",
-  "referral.credited": "Cr\xE9dito de indica\xE7\xE3o lan\xE7ado",
-  "referral.refund_recorded": "Estorno de indica\xE7\xE3o registrado",
-  "referral.reversed": "Cr\xE9dito de indica\xE7\xE3o revertido",
-  "referral.payout_reserved": "Reserva de repasse de indica\xE7\xE3o criada",
-  "referral.payout_confirmed": "Repasse de indica\xE7\xE3o confirmado",
-  "referral.payout_cancelled": "Reserva de repasse de indica\xE7\xE3o cancelada",
-  "referral.payout_reviewed": "Reserva de repasse devolvida \xE0 revis\xE3o",
-  "referral.payout_settings_updated": "Configura\xE7\xE3o de repasse de indica\xE7\xE3o atualizada",
-  "referral.cost_cap_updated": "Teto de custo do incentivo atualizado"
-};
-function validateDateRange(start, end) {
-  if (!validDate(start) || !validDate(end) || start > end || end > businessToday()) throw new Error("Informe um per\xEDodo v\xE1lido, com in\xEDcio at\xE9 o fim e sem datas futuras.");
-}
-function financialReport(input, start, end, attendantId = "") {
-  validateDateRange(start, end);
-  const inside = (date) => date >= start && date <= end;
-  const empty = () => ({ count: 0, pendingCount: 0, rejectedCount: 0, grossCents: 0, gatewayFeeCents: 0, gatewayCostCents: 0, commissionCents: 0, adsCents: 0, adjustmentsCents: 0, netCommissionCents: 0, paidPayoutCents: 0, paidPayoutNetCents: 0, withdrawalGatewayFeeCents: 0, attendantWithdrawalFeeCents: 0, businessWithdrawalFeeCents: 0, businessProfitCents: 0, cashMovementCents: 0 });
-  const rows2 = new Map(input.attendants.filter((a) => !attendantId || a.id === attendantId).map((a) => [a.id, { ...empty(), attendantId: a.id, attendantName: a.name, accountKind: a.accountKind }]));
-  const marginsOnSales = /* @__PURE__ */ new Map();
-  const marginsByPartner = /* @__PURE__ */ new Map();
-  for (const sale of input.sales) {
-    const row = rows2.get(sale.attendantId);
-    if (!row || !inside(sale.date)) continue;
-    if (sale.status === "pending") {
-      row.pendingCount++;
-      continue;
-    }
-    if (sale.status === "rejected") {
-      row.rejectedCount++;
-      continue;
-    }
-    row.count++;
-    row.grossCents += sale.amountCents;
-    row.gatewayFeeCents += sale.feeCents;
-    row.gatewayCostCents += reportingGatewayCost(sale.amountCents);
-    row.commissionCents += saleEarnings(sale);
-    if (sale.teamMarginCents) marginsOnSales.set(sale.attendantId, (marginsOnSales.get(sale.attendantId) ?? 0) + sale.teamMarginCents);
-  }
-  for (const margin of input.teamMargins ?? []) {
-    const row = rows2.get(margin.partnerId);
-    if (row?.accountKind === "partner" && inside(margin.date)) marginsByPartner.set(row.attendantId, (marginsByPartner.get(row.attendantId) ?? 0) + margin.amountCents);
-  }
-  for (const cost2 of input.costs) {
-    const row = rows2.get(cost2.attendantId);
-    if (!row || !inside(cost2.date)) continue;
-    row.adsCents += cost2.adsCents;
-    row.adjustmentsCents += cost2.withdrawalFeeCents;
-  }
-  for (const payout of input.payouts) {
-    const row = rows2.get(payout.attendantId);
-    if (!row || payout.status !== "paid" || !inside(businessToday(new Date(payout.paidAt ?? payout.requestedAt)))) continue;
-    row.paidPayoutCents += payout.amountCents;
-    row.paidPayoutNetCents += payoutNet(payout);
-    row.withdrawalGatewayFeeCents += payout.gatewayFeeCents ?? 0;
-    row.attendantWithdrawalFeeCents += payout.withdrawalFeeCents ?? 0;
-  }
-  const ownAds = /* @__PURE__ */ new Map();
-  for (const cost2 of input.partnerAds ?? []) if (inside(cost2.date) && rows2.get(cost2.attendantId)?.accountKind === "partner") ownAds.set(cost2.attendantId, (ownAds.get(cost2.attendantId) ?? 0) + cost2.adsCents);
-  let partnerEarnings = 0, partnerChargedAds = 0, partnerOwnAds = 0;
-  const totals = empty();
-  for (const row of rows2.values()) {
-    row.businessWithdrawalFeeCents = row.withdrawalGatewayFeeCents - row.attendantWithdrawalFeeCents;
-    const debitAds = row.accountKind === "partner" ? 0 : row.adsCents;
-    row.businessProfitCents = row.grossCents - row.gatewayCostCents - row.commissionCents - (marginsOnSales.get(row.attendantId) ?? 0) - row.businessWithdrawalFeeCents;
-    row.commissionCents += marginsByPartner.get(row.attendantId) ?? 0;
-    row.netCommissionCents = row.commissionCents - debitAds - row.adjustmentsCents - row.attendantWithdrawalFeeCents;
-    row.cashMovementCents = row.grossCents - row.gatewayCostCents - debitAds - row.adjustmentsCents - row.paidPayoutNetCents - row.withdrawalGatewayFeeCents;
-    if (row.accountKind === "partner") {
-      row.marketing = calculateMarketingSummary(row.commissionCents, row.adsCents, ownAds.get(row.attendantId) ?? 0);
-      partnerEarnings += row.commissionCents;
-      partnerChargedAds += row.adsCents;
-      partnerOwnAds += row.marketing.ownAdsCents;
-    }
-    for (const key of Object.keys(totals)) totals[key] += row[key];
-  }
-  const gatewayWithdrawals = attendantId ? void 0 : { count: 0, amountCents: 0, feeCents: 0, missingFees: 0 };
-  if (gatewayWithdrawals) {
-    for (const transfer of input.gatewayWithdrawals ?? []) {
-      if (!inside(businessToday(new Date(transfer.createdAt)))) continue;
-      gatewayWithdrawals.count++;
-      gatewayWithdrawals.amountCents += Number(transfer.amountCents);
-      if (transfer.feeCents == null) gatewayWithdrawals.missingFees++;
-      else gatewayWithdrawals.feeCents += Number(transfer.feeCents);
-    }
-    totals.businessProfitCents -= gatewayWithdrawals.feeCents;
-    totals.cashMovementCents -= gatewayWithdrawals.feeCents;
-  }
-  return { start, end, gatewayWithdrawals, generatedAt: (/* @__PURE__ */ new Date()).toISOString(), totals, marketing: calculateMarketingSummary(partnerEarnings, partnerChargedAds, partnerOwnAds), attendants: [...rows2.values()].sort((a, b) => a.attendantName.localeCompare(b.attendantName, "pt-BR")) };
-}
-function financialCsv(report) {
-  const text = (value) => '"' + (/^[\s]*[=+\-@]/.test(value) ? "'" + value : value).replaceAll('"', '""') + '"';
-  const headings = ["Atendente", "In\xEDcio", "Fim", "Vendas aprovadas", "Faturamento", "Taxas de venda", "Comiss\xE3o ap\xF3s taxas de venda", "ADS", "Ajustes", "Parte do atendente no saque", "Valor gerado para repasse", "Repasses brutos pagos", "PIX l\xEDquido pago", "Taxa total de saque", "Parte BRAVUS no saque", "Lucro BRAVUS", "Movimenta\xE7\xE3o de caixa", "ADS pr\xF3prios do parceiro (controle)", "ADS totais do parceiro (controle)", "Lucro do parceiro ap\xF3s ADS", "ROI do parceiro (%)", "Custo real do gateway", "Saques pagos do gateway", "Valor transferido", "Tarifas de saque do gateway", "Saques sem tarifa informada"];
-  const withdrawals = report.gatewayWithdrawals;
-  const decimal = (cents2) => (cents2 / 100).toFixed(2).replace(".", ",");
-  const row = (name, values, marketing) => [
-    text(name),
-    report.start,
-    report.end,
-    values.count,
-    ...["grossCents", "gatewayFeeCents", "commissionCents", "adsCents", "adjustmentsCents", "attendantWithdrawalFeeCents", "netCommissionCents", "paidPayoutCents", "paidPayoutNetCents", "withdrawalGatewayFeeCents", "businessWithdrawalFeeCents", "businessProfitCents", "cashMovementCents"].map((key) => (values[key] / 100).toFixed(2).replace(".", ",")),
-    ...["ownAdsCents", "totalAdsCents", "profitCents"].map((key) => marketing ? (marketing[key] / 100).toFixed(2).replace(".", ",") : ""),
-    marketing?.roiPercent == null ? "" : marketing.roiPercent.toFixed(2).replace(".", ","),
-    decimal(values.gatewayCostCents ?? values.gatewayFeeCents),
-    ...values === report.totals && withdrawals ? [withdrawals.count, decimal(withdrawals.amountCents), decimal(withdrawals.feeCents), withdrawals.missingFees] : ["", "", "", ""]
-  ].join(";");
-  return "\uFEFF" + [headings.map(text).join(";"), ...report.attendants.map((a) => row(a.attendantName, a, a.marketing)), row("TOTAL", report.totals, report.marketing)].join("\r\n") + "\r\n";
-}
-function referralPayoutsCsv(payouts) {
-  const text = (value) => '"' + (/^[\s]*[=+\-@]/.test(value) ? "'" + value : value).replaceAll('"', '""') + '"';
-  const stateLabel = (state) => state === "confirmed" ? "Pago" : state === "cancelled" ? "Cancelado" : state === "review" ? "Em revis\xE3o" : "Reservado";
-  const cents2 = (value) => (value / 100).toFixed(2).replace(".", ",");
-  const headings = ["Indicador", "Valor", "Estado", "Refer\xEAncia externa", "Comprovante", "Respons\xE1vel", "Destino", "Lote", "Reservado em", "Confirmado em"];
-  return "\uFEFF" + [headings.map(text).join(";"), ...payouts.map((payout) => [text(payout.beneficiaryName), cents2(payout.amountCents), text(stateLabel(payout.state)), text(payout.externalReference ?? ""), text(payout.receiptNote), text(payout.responsible), text(payout.destination), text(payout.batchId), payout.reservedAt, payout.confirmedAt ?? ""].join(";"))].join("\r\n") + "\r\n";
-}
-
 // server/admin-controls.ts
 async function readFinancialReport(store, start, end, attendantId = "") {
   try {
@@ -3006,7 +3151,25 @@ function createPortalHandler(store, options = {}) {
         else if (url.pathname === "/api/profile" && request.method === "PATCH") json(response, 200, await store.saveProfile(auth, await readJson(request, options.bodyLimit)));
         else if (url.pathname === "/api/partner/ads" && request.method === "GET") json(response, 200, await store.partnerAds(auth, url.searchParams.get("date") ?? ""));
         else if (url.pathname === "/api/partner/ads" && request.method === "POST") json(response, 200, await store.savePartnerAds(auth, await readJson(request, options.bodyLimit)));
-        else if (url.pathname === "/api/partner/team" && request.method === "GET") {
+        else if (url.pathname.startsWith("/api/partner/team/admin/")) {
+          const path = url.pathname.slice("/api/partner/team/admin/".length);
+          const access = path.match(/^members\/([a-f0-9-]{36})\/(access|token)$/);
+          const receiptRoute = path.match(/^receipts\/([a-f0-9-]{36})$/);
+          const attendantId = url.searchParams.get("attendantId") ?? "";
+          if (path === "dashboard" && request.method === "GET") json(response, 200, await store.partnerAdminDashboard(auth));
+          else if (path === "sales" && request.method === "GET") json(response, 200, await store.adminSales(url.searchParams.get("status") ?? "all", attendantId, url.searchParams.get("page") ?? "1", auth));
+          else if (path === "reports" && request.method === "GET") {
+            json(response, 200, await store.partnerAdminReport(auth, url.searchParams.get("start") ?? "", url.searchParams.get("end") ?? "", attendantId));
+          } else if (receiptRoute && request.method === "GET") {
+            const receipt = await store.partnerTeamReceipt(auth, receiptRoute[1]);
+            response.writeHead(200, { "Content-Type": receipt.mime, "Content-Length": receipt.bytes.byteLength, "Cache-Control": "private, no-store", "Content-Disposition": `inline; filename="comprovante.${receiptExtension(receipt.mime)}"` });
+            response.end(receipt.bytes);
+          } else if (access?.[2] === "access" && request.method === "PATCH") {
+            await store.setAttendantActive(access[1], await readJson(request, 4096), void 0, auth);
+            json(response, 200, { saved: true });
+          } else if (access?.[2] === "token" && request.method === "POST") json(response, 200, await store.rotateToken(access[1], void 0, auth));
+          else throw new PortalError(404, "Recurso da equipe n\xE3o encontrado.");
+        } else if (url.pathname === "/api/partner/team" && request.method === "GET") {
           json(response, 200, url.searchParams.get("summary") === "1" ? await store.partnerTeamView(auth) : await store.partnerTeam(auth));
         } else if (url.pathname === "/api/partner/team" && request.method === "POST") {
           const result = await store.createPartnerTeamMember(auth, await readJson(request, 4096), String(request.headers["idempotency-key"] ?? ""));

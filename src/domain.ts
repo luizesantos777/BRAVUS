@@ -14,7 +14,7 @@ export const periodLabels: Record<Period, string> = { today: 'Hoje', yesterday: 
 export const pixLabels: Record<PixType, string> = { '': 'Selecione o tipo', email: 'E-mail', cpf: 'CPF', cnpj: 'CNPJ', phone: 'Telefone', random: 'Chave aleatória' };
 export interface SaleTariff { feeBps: number; fixedFeeCents: number }
 export interface TeamPercentageTariff { partnerTariff: SaleTariff }
-export interface PartnerFeeRule extends SaleTariff { effectiveFrom: string; effectiveAt?: string; teamPercentage?: TeamPercentageTariff }
+export interface PartnerFeeRule extends SaleTariff { effectiveFrom: string; effectiveAt?: string; teamPercentage?: TeamPercentageTariff; commissionAfterFees?: true }
 export interface Profile { historicalTariffCheck?: HistoricalTariffCheck; id: string; accountKind?: AccountKind; checkoutDomain?: CheckoutDomain; gatewayProvider?: GatewayProviderId | null; partnerFeeRules?: PartnerFeeRule[]; name: string; email: string; phone: string; pixType: PixType; pixKey: string; pixOwner: string; commissionBps: number; photoUrl: string; saleAlertTemplate: string }
 export interface CheckoutTier { aboveAmountCents: number; feeBps: number; fixedFeeCents: number }
 export interface CheckoutTierInput { aboveAmount: string; fee: string; fixedFee: string }
@@ -120,6 +120,7 @@ export function partnerTariffAt(rules: PartnerFeeRule[] = [], date = businessTod
     fixedFeeCents: rule?.fixedFeeCents ?? PARTNER_FIXED_FEE_CENTS,
     effectiveFrom: rule?.effectiveFrom ?? null,
     ...(rule?.teamPercentage && { teamPercentage: rule.teamPercentage }),
+    ...(rule?.commissionAfterFees && { commissionAfterFees: rule.commissionAfterFees }),
   };
 }
 export function partnerTariffLabel(rules: PartnerFeeRule[] = [], date = businessToday()) {
@@ -138,10 +139,13 @@ export function accountCheckouts(checkouts: Checkout[], accountKind?: AccountKin
 }
 export function withdrawalFees(accountKind?: AccountKind) { return accountKind === 'partner' ? { withdrawalFeeCents: 0, gatewayFeeCents: 0 } : { withdrawalFeeCents: ATTENDANT_WITHDRAWAL_FEE_CENTS, gatewayFeeCents: GATEWAY_WITHDRAWAL_FEE_CENTS }; }
 export function attendantSaleFee(sale: Pick<Sale, 'feeCents' | 'attendantFeeCents'>): number { return sale.attendantFeeCents ?? sale.feeCents; }
+export function commissionShare(amountCents: number, commissionBps: number): number {
+  return Math.round(amountCents * commissionBps / 10000);
+}
 /** Every sale keeps its own formula and allocated fee; missing allocations preserve historical full-fee records. */
 export function saleEarnings(sale: Pick<Sale, 'amountCents' | 'feeCents' | 'attendantFeeCents' | 'commissionBps' | 'commissionMode'>): number {
   if (sale.commissionMode === 'gross-share-less-fees') return sale.amountCents - Math.floor((sale.amountCents * (10000 - sale.commissionBps) + 5000) / 10000) - attendantSaleFee(sale);
-  return Math.round((sale.amountCents - sale.feeCents) * sale.commissionBps / 10000);
+  return commissionShare(sale.amountCents - sale.feeCents, sale.commissionBps);
 }
 export function payoutNet(payout: Pick<Payout, 'amountCents' | 'withdrawalFeeCents'>): number { return payout.amountCents - (payout.withdrawalFeeCents ?? 0); }
 export function payoutExpectedNet(payout: Pick<Payout, 'amountCents' | 'withdrawalFeeCents' | 'status'>, accountKind?: AccountKind): number {

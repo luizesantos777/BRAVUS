@@ -991,19 +991,20 @@ export class PortalStore {
     let attendantFeeCents = allocatedSaleFee(feeCents, profile.accountKind);
     const owner = profile.accountKind === 'attendant' ? await this.teamOwner(profile.id) : null;
     // A equipe usa a tarifa vigente na confirmação. Comprovantes antigos podem trazer somente o dia do pedido.
-    const confirmed = owner && sale.confirmedAt ? new Date(sale.confirmedAt) : null;
-    const tariffDate = confirmed ? businessToday(confirmed) : date;
-    let configured = partnerTariffAt(profile.partnerFeeRules, tariffDate, confirmed?.toISOString());
+    const confirmed = sale.confirmedAt ? new Date(sale.confirmedAt) : null;
+    const confirmedAt = confirmed?.toISOString();
+    const confirmationDate = confirmed ? businessToday(confirmed) : date;
+    let configured = partnerTariffAt(profile.partnerFeeRules, confirmationDate, confirmedAt);
     let percentage = owner ? configured.teamPercentage : undefined;
     if (percentage) {
       const minimum = teamPercentageMinimum(configured.feeBps, percentage.partnerTariff);
       // Already paid orders below the new checkout minimum keep the preceding tariff structure.
       if (minimum == null || amountCents < minimum) {
-        configured = partnerTariffAt(profile.partnerFeeRules?.filter(rule => !rule.teamPercentage), tariffDate, confirmed?.toISOString());
+        configured = partnerTariffAt(profile.partnerFeeRules?.filter(rule => !rule.teamPercentage), confirmationDate, confirmedAt);
         percentage = undefined;
       }
     }
-    const base = owner ? percentage?.partnerTariff ?? teamTariffFloor(owner.rules, tariffDate, sale.provider) : null;
+    const base = owner ? percentage?.partnerTariff ?? teamTariffFloor(owner.rules, confirmationDate, sale.provider) : null;
     const teamTariff = percentage ? { feeBps: configured.feeBps, fixedFeeCents: 0 }
       : base ? effectiveTeamTariff(base, configured.effectiveFrom ? configured.feeBps : undefined) : null;
     let marginCents = 0;
@@ -1013,7 +1014,7 @@ export class PortalStore {
       attendantFeeCents = percentage ? feeCents : allocatedSaleFee(feeCents - marginCents, profile.accountKind) + marginCents;
     }
     const commissionAfterFees = profile.accountKind === 'attendant' && !owner
-      && partnerTariffAt(profile.partnerFeeRules, date, sale.confirmedAt ?? createdAt).commissionAfterFees;
+      && partnerTariffAt(profile.partnerFeeRules, confirmationDate, confirmedAt ?? createdAt).commissionAfterFees;
     const commissionMode = commissionAfterFees ? 'net-share' : 'gross-share-less-fees';
     if (commissionAfterFees) {
       attendantFeeCents = commissionShare(amountCents, profile.commissionBps) - commissionShare(amountCents - feeCents, profile.commissionBps);

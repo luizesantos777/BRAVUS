@@ -104,13 +104,14 @@ test('fechamento conta só aprovadas, preserva divisão histórica e separa lucr
 
 for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: comissão individual usa o valor após as taxas antes de descontar ADS`, async t => {
   const day = '2026-12-30', enabledAt = day + 'T14:00:00.000Z';
-  t.mock.timers.enable({ apis: ['Date'], now: new Date(enabledAt) });
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-29T14:00:00.000Z') });
   const store = await (driver === 'sqlite' ? PortalStore.open(':memory:') : PortalStore.open(libsqlDatabase(createClient({ url: 'file::memory:', intMode: 'number' }))));
   try {
     const { id } = await store.createAttendant('Atendente com comissão após taxas', 5000);
     const other = await store.createAttendant('Outro atendente', 5000);
     for (const account of [id, other.id]) await store.adminSetRate(account, { commission: '50', fee: '20', fixedFee: '3' }, actor);
     const profile = await store.profile({ id });
+    t.mock.timers.setTime(Date.parse(enabledAt));
     const individual = { effectiveFrom: day, effectiveAt: enabledAt, feeBps: 2000, fixedFeeCents: 300, commissionAfterFees: true };
     await store.sql.prepare('UPDATE attendants SET partner_fee_rules = ? WHERE id = ?').run(JSON.stringify([...(profile.partnerFeeRules ?? []), individual]), id);
 
@@ -124,11 +125,11 @@ for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: comissão i
     assert.equal((await store.portal({ id }, 'all')).finance.availableCents, 10382);
 
     t.mock.timers.setTime(Date.parse(day + 'T14:10:00.000Z'));
-    const record = (accountId: string, orderId: string, confirmedAt: string) => store.recordCheckoutSale({
-      orderId, accountId, amountCents: 10003, provider: 'beehive', date: day, time: '11:00', confirmedAt, receipt,
+    const record = (accountId: string, orderId: string, confirmedAt: string, date = day) => store.recordCheckoutSale({
+      orderId, accountId, amountCents: 10003, provider: 'beehive', date, time: '11:00', confirmedAt, receipt,
     });
     const previous = await record(id, 'fixture_checkout_before_net_commission', day + 'T13:59:00.000Z');
-    const current = await record(id, 'fixture_checkout_after_net_commission', day + 'T14:01:00.000Z');
+    const current = await record(id, 'fixture_checkout_after_net_commission', day + 'T11:01:00-03:00', '2026-12-29');
     const unchanged = await record(other.id, 'fixture_checkout_other_commission', day + 'T14:01:00.000Z');
     for (const [accountId, saleId, mode, earnings] of [
       [id, previous.saleId, 'gross-share-less-fees', 3850],

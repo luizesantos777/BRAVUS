@@ -19,8 +19,8 @@ import { applyRequestedPartnerTariff } from './partner-tariff-migration.ts';
 import { isPdfReceipt } from '../src/receipt-types.ts';
 import type { VerifiedCheckoutSale } from './checkout-sales.ts';
 import { checkoutOrigins } from '../src/checkout-link.ts';
-import { saleTariffAmount } from '../src/domain.ts';
-import type { PartnerTeamView, SaleTariff } from '../src/domain.ts';
+import { saleTariffAmount, teamPercentageMinimum } from '../src/domain.ts';
+import type { PartnerTeamView, SaleTariff, TeamPercentageTariff } from '../src/domain.ts';
 import { effectiveTeamTariff, readTeamMarginDays, teamMarginSchema, teamSaleMargin, teamSaleMarginAfterRefund, teamTariffFloor } from './team-margins.ts';
 import { readPartnerAdminDashboard, readPartnerAdminReport } from './partner-admin.ts';
 import { normalizeReferralContact, referralCreditCents, REFERRAL_INVITE_TTL_DAYS, REFERRAL_INVITE_TOKEN_LENGTH, saoPauloCivilDay } from '../src/referral-domain.ts';
@@ -40,7 +40,7 @@ export interface AuditActor { id: string; name: string }
 const systemActor: AuditActor = { id: 'system', name: 'Sistema / terminal' };
 const referralRuleColumns = 'id, rate_bps, valid_from, calculation_base, checkout_origins, actor_name, created_at';
 const teamMemberColumns = 'a.id, a.name, a.active, a.commission_bps AS commissionBps, a.partner_fee_rules AS partnerFeeRules';
-type AttendantRateChange = { commissionBps?: number; tariff?: SaleTariff };
+type AttendantRateChange = { commissionBps?: number; tariff?: SaleTariff & { teamPercentage?: TeamPercentageTariff } };
 
 function readAttendantRate(data: Record<string, unknown>): AttendantRateChange {
   const { commission, fee, fixedFee } = data;
@@ -59,21 +59,29 @@ function readAttendantRate(data: Record<string, unknown>): AttendantRateChange {
   }
 }
 
-function readTeamAttendantRate(data: Record<string, unknown>, minimum: SaleTariff): AttendantRateChange {
+function readTeamAttendantRate(data: Record<string, unknown>, minimum: SaleTariff, teamPercentage?: TeamPercentageTariff): AttendantRateChange {
   const percentage = (value: unknown) => typeof value === 'string' ? value.trim().replace(/\s*%$/, '') : value;
-  const tariff = data.fee === undefined ? {} : { fee: percentage(data.fee), fixedFee: (minimum.fixedFeeCents / 100).toFixed(2) };
+  const base = teamPercentage?.partnerTariff ?? minimum;
+  const tariff = data.fee === undefined ? {} : { fee: percentage(data.fee), fixedFee: teamPercentage ? '0' : (minimum.fixedFeeCents / 100).toFixed(2) };
   const change = readAttendantRate({ commission: percentage(data.commission), ...tariff });
-  if (change.tariff && change.tariff.feeBps < minimum.feeBps) {
-    invalid(`A taxa do atendente deve ser de pelo menos ${new Intl.NumberFormat('pt-BR').format(minimum.feeBps / 100)}%, o percentual vigente do parceiro.`);
+  if (change.tariff && change.tariff.feeBps < base.feeBps) {
+    invalid(`A taxa do atendente deve ser de pelo menos ${new Intl.NumberFormat('pt-BR').format(base.feeBps / 100)}%, o percentual vigente do parceiro.`);
+  }
+  if (change.tariff && teamPercentage) {
+    if (teamPercentageMinimum(change.tariff.feeBps, base) == null) {
+      invalid('A taxa do atendente precisa superar o percentual do parceiro para cobrir a taxa fixa da venda.');
+    }
+    change.tariff.teamPercentage = teamPercentage;
   }
   return change;
 }
 
 function teamMember(row: Record<string, unknown>, fixedFeeCents: number): PartnerTeamMember {
-  const { feeBps, effectiveFrom } = partnerTariffAt(JSON.parse(String(row.partnerFeeRules)));
+  const { feeBps, effectiveFrom, teamPercentage } = partnerTariffAt(JSON.parse(String(row.partnerFeeRules)));
   return {
     id: String(row.id), name: String(row.name), active: row.active === 1,
-    commissionBps: Number(row.commissionBps), tariff: effectiveFrom ? { feeBps, fixedFeeCents } : null,
+    commissionBps: Number(row.commissionBps), tariff: effectiveFrom ? { feeBps, fixedFeeCents: teamPercentage ? 0 : fixedFeeCents } : null,
+    ...(teamPercentage && { teamPercentage }),
   };
 }
 
@@ -221,6 +229,8 @@ export class PortalStore {
         UNIQUE (partner_id, request_key)
       );`);
       await store.sql.exec(teamMarginSchema);
+      const teamSaleColumns = new Set((await store.sql.prepare('PRAGMA table_info(partner_team_sales)').all()).map(column => column.name));
+      if (!teamSaleColumns.has('full_tariff')) await store.sql.exec('ALTER TABLE partner_team_sales ADD COLUMN full_tariff INTEGER NOT NULL DEFAULT 0 CHECK (full_tariff IN (0, 1))');
       (await store.sql.exec('CREATE TABLE IF NOT EXISTS push_subscriptions (endpoint_hash TEXT PRIMARY KEY, attendant_id TEXT NOT NULL REFERENCES attendants(id), subscription TEXT NOT NULL)'));
       (await store.sql.exec('CREATE TABLE IF NOT EXISTS admin_push_subscriptions (endpoint_hash TEXT PRIMARY KEY, admin_scope TEXT NOT NULL, subscription TEXT NOT NULL)'));
       // Sistema de Indicação BRAVUS (escopo §4): additive, repeatable tables.
@@ -486,6 +496,8 @@ export class PortalStore {
       const gatewayCost = team ? '' : 's.gateway_cost_cents AS gatewayCostCents,';
       const sales = (await database.prepare(`SELECT s.id, s.attendant_id AS attendantId, a.name AS attendantName, a.account_kind AS accountKind, s.date, s.time, s.checkout_id AS checkoutId, s.checkout_name AS checkoutName, s.amount_cents AS amountCents, s.fee_cents AS feeCents, ${gatewayCost} s.attendant_fee_cents AS attendantFeeCents, s.commission_bps AS commissionBps, s.commission_mode AS commissionMode, s.note, s.receipt_id AS receiptId, s.created_at AS createdAt, s.status, s.review_note AS reviewNote, s.reviewed_at AS reviewedAt,
         tariff.team_fee_bps AS teamFeeBps, tariff.team_fixed_fee_cents AS teamFixedFeeCents,
+        tariff.base_fee_bps AS teamBaseFeeBps, tariff.base_fixed_fee_cents AS teamBaseFixedFeeCents,
+        tariff.margin_cents AS teamMarginCents, tariff.full_tariff AS teamPaysFullTariff,
         (SELECT e.created_at FROM audit_events e WHERE e.target_id = s.id AND e.action = 'sale.cancelled' LIMIT 1) AS cancelledAt
         FROM sales s JOIN attendants a ON a.id = s.attendant_id
         LEFT JOIN partner_team_sales tariff ON tariff.sale_id = s.id
@@ -659,7 +671,7 @@ export class PortalStore {
       const tariff = typeof data.fee === 'string' && typeof data.fixedFee === 'string' ? { fee: data.fee, fixedFee: data.fixedFee } : {};
       const owner = await store.teamOwner(id);
       const change = owner
-        ? readTeamAttendantRate({ commission, fee: data.fee }, teamTariffFloor(owner.rules))
+        ? readTeamAttendantRate({ commission, fee: data.fee }, teamTariffFloor(owner.rules), partnerTariffAt(JSON.parse(String(current.partnerFeeRules))).teamPercentage)
         : readAttendantRate({ commission, ...tariff });
       if (change.commissionBps === undefined && !change.tariff) invalid('Informe a comissão ou a tarifa da venda (percentual e taxa fixa).');
       await store.writeAttendantRate(current, change, actor, !!owner);
@@ -857,7 +869,7 @@ export class PortalStore {
         JOIN attendants a ON a.id = m.attendant_id WHERE m.partner_id = ? AND m.attendant_id = ? AND a.account_kind = 'attendant'`).get(partner.id, id);
       if (!row) throw new PortalError(404, 'Atendente não encontrado na sua equipe.');
       const minimum = teamTariffFloor(partner.rules);
-      const change = readTeamAttendantRate(data, minimum);
+      const change = readTeamAttendantRate(data, minimum, partnerTariffAt(JSON.parse(String(row.partnerFeeRules))).teamPercentage);
       return teamMember(await store.writeAttendantRate(row, change, partner, true), minimum.fixedFeeCents);
     });
   }
@@ -894,14 +906,18 @@ export class PortalStore {
     if (!row) throw new PortalError(401, 'Atendente não encontrado pelo token informado.');
     return { id: row.id, name: row.name, accountKind: row.account_kind, checkoutDomain: row.checkout_domain ?? defaultCheckoutDomain(row.account_kind), gatewayProvider: row.gateway_provider, partnerFeeRules: JSON.parse(row.partner_fee_rules), email: row.email, phone: row.phone, pixType: row.pix_type, pixKey: row.pix_key, pixOwner: row.pix_owner, commissionBps: row.commission_bps, photoUrl: row.photo_url, saleAlertTemplate: row.sale_alert_template || DEFAULT_SALE_ALERT };
   }
-  async checkoutAttendant(id: string): Promise<{ name: string; kind: AccountKind; checkoutDomain: CheckoutDomain; gatewayProvider: GatewayProviderId | null } | null> {
-    const row = await this.sql.prepare('SELECT name, account_kind, COALESCE(checkout_domain_extension,checkout_domain) AS checkout_domain, COALESCE(gateway_provider_extension,gateway_provider) AS gateway_provider FROM attendants WHERE id = ? AND active = 1').get(id);
+  async checkoutAttendant(id: string): Promise<{ name: string; kind: AccountKind; checkoutDomain: CheckoutDomain; gatewayProvider: GatewayProviderId | null; minAmountCents?: number } | null> {
+    const row = await this.sql.prepare('SELECT name, account_kind, partner_fee_rules, COALESCE(checkout_domain_extension,checkout_domain) AS checkout_domain, COALESCE(gateway_provider_extension,gateway_provider) AS gateway_provider FROM attendants WHERE id = ? AND active = 1').get(id);
     if (!row) return null;
+    const tariff = partnerTariffAt(JSON.parse(String(row.partner_fee_rules)));
+    const minAmountCents = tariff.teamPercentage && row.account_kind === 'attendant' && await this.teamOwner(id)
+      ? teamPercentageMinimum(tariff.feeBps, tariff.teamPercentage.partnerTariff) : null;
     return {
       name: String(row.name),
       kind: row.account_kind === 'partner' ? 'partner' : 'attendant',
       checkoutDomain: row.checkout_domain === 'bravus' || row.checkout_domain === 'biotwo' || row.checkout_domain === 'raizbruta' || row.checkout_domain === 'atlas' ? row.checkout_domain : defaultCheckoutDomain(row.account_kind === 'partner' ? 'partner' : 'attendant'),
       gatewayProvider: isGatewayProviderId(row.gateway_provider) ? row.gateway_provider : null,
+      ...(minAmountCents != null && { minAmountCents }),
     };
   }
   async checkouts(): Promise<Checkout[]> {
@@ -975,21 +991,31 @@ export class PortalStore {
     // A equipe usa a tarifa vigente na confirmação. Comprovantes antigos podem trazer somente o dia do pedido.
     const confirmed = owner && sale.confirmedAt ? new Date(sale.confirmedAt) : null;
     const tariffDate = confirmed ? businessToday(confirmed) : date;
-    const base = owner ? teamTariffFloor(owner.rules, tariffDate, sale.provider) : null;
-    const configured = partnerTariffAt(profile.partnerFeeRules, tariffDate, confirmed?.toISOString());
-    const teamTariff = base ? effectiveTeamTariff(base, configured.effectiveFrom ? configured.feeBps : undefined) : null;
+    let configured = partnerTariffAt(profile.partnerFeeRules, tariffDate, confirmed?.toISOString());
+    let percentage = owner ? configured.teamPercentage : undefined;
+    if (percentage) {
+      const minimum = teamPercentageMinimum(configured.feeBps, percentage.partnerTariff);
+      // Already paid orders below the new checkout minimum keep the preceding tariff structure.
+      if (minimum == null || amountCents < minimum) {
+        configured = partnerTariffAt(profile.partnerFeeRules?.filter(rule => !rule.teamPercentage), tariffDate, confirmed?.toISOString());
+        percentage = undefined;
+      }
+    }
+    const base = owner ? percentage?.partnerTariff ?? teamTariffFloor(owner.rules, tariffDate, sale.provider) : null;
+    const teamTariff = percentage ? { feeBps: configured.feeBps, fixedFeeCents: 0 }
+      : base ? effectiveTeamTariff(base, configured.effectiveFrom ? configured.feeBps : undefined) : null;
     let marginCents = 0;
     if (base && teamTariff) {
       feeCents = saleTariffAmount(amountCents, teamTariff);
       marginCents = teamSaleMargin(amountCents, base, teamTariff);
-      attendantFeeCents = allocatedSaleFee(feeCents - marginCents, profile.accountKind) + marginCents;
+      attendantFeeCents = percentage ? feeCents : allocatedSaleFee(feeCents - marginCents, profile.accountKind) + marginCents;
     }
     const receiptId = randomUUID(), id = randomUUID();
     await this.sql.prepare('INSERT INTO receipts VALUES (?, ?, ?, ?, ?)').run(receiptId, profile.id, receipt.name, receipt.mime, receipt.bytes);
     await this.sql.prepare("INSERT INTO sales (id, attendant_id, batch_id, date, time, checkout_id, checkout_name, amount_cents, fee_cents, commission_bps, goal_cents, note, receipt_id, created_at, status, review_note, reviewed_at, commission_mode, attendant_fee_cents, gateway_cost_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'gross-share-less-fees', ?, ?)").run(id, profile.id, batchId, date, time, checkout.id, checkout.name, amountCents, feeCents, profile.commissionBps, 0, note, receiptId, createdAt, approved ? 'approved' : 'pending', approved ? approvalNote : '', approved ? createdAt : null, attendantFeeCents, profile.accountKind === 'partner' ? sale.gatewayCostCents ?? partnerGatewayCost(amountCents, this.gatewayConfig?.active.cost) : null);
     if (owner && base && teamTariff) await this.sql.prepare(`INSERT INTO partner_team_sales
-      (sale_id, partner_id, base_fee_bps, base_fixed_fee_cents, team_fee_bps, team_fixed_fee_cents, margin_cents)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, owner.id, base.feeBps, base.fixedFeeCents, teamTariff.feeBps, teamTariff.fixedFeeCents, marginCents);
+      (sale_id, partner_id, base_fee_bps, base_fixed_fee_cents, team_fee_bps, team_fixed_fee_cents, margin_cents, full_tariff)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, owner.id, base.feeBps, base.fixedFeeCents, teamTariff.feeBps, teamTariff.fixedFeeCents, marginCents, percentage ? 1 : 0);
     return { id, feeCents };
   }
   async recordCheckoutSale(sale: VerifiedCheckoutSale & { accountId: string }, requestedCheckoutId = ''): Promise<{ processed: true; duplicate: boolean; saleId: string }> {
@@ -1574,10 +1600,13 @@ export class PortalStore {
         if (refunded > Number(sale.amountCents)) invalid('O total de estornos não pode ultrapassar o valor da venda.');
         const base = { feeBps: Number(team.base_fee_bps), fixedFeeCents: Number(team.base_fixed_fee_cents) };
         const tariff = { feeBps: Number(team.team_fee_bps), fixedFeeCents: Number(team.team_fixed_fee_cents) };
-        const remainingMargin = teamSaleMarginAfterRefund(Number(sale.amountCents), refunded, base, tariff);
+        const remainingMargin = Number(team.full_tariff) === 1
+          ? teamSaleMargin(Number(sale.amountCents) - refunded, base, tariff)
+          : teamSaleMarginAfterRefund(Number(sale.amountCents), refunded, base, tariff);
         await store.sql.prepare('INSERT INTO partner_team_refunds (request_key, sale_id, amount_cents) VALUES (?, ?, ?)').run(requestKey, id, amountCents);
-        await store.sql.prepare('UPDATE partner_team_sales SET refunded_cents = ?, margin_cents = ? WHERE sale_id = ?').run(refunded, remainingMargin, id);
-        await store.audit(actor, 'partner.team_margin_refunded', id, '', { marginCents: Number(team.margin_cents) }, { partnerId: String(team.partner_id), marginCents: remainingMargin, amountCents, refundedCents: refunded, note });
+        const storedMargin = Math.max(0, remainingMargin);
+        await store.sql.prepare('UPDATE partner_team_sales SET refunded_cents = ?, margin_cents = ? WHERE sale_id = ?').run(refunded, storedMargin, id);
+        await store.audit(actor, 'partner.team_margin_refunded', id, '', { marginCents: Number(team.margin_cents) }, { partnerId: String(team.partner_id), marginCents: storedMargin, amountCents, refundedCents: refunded, note });
       }
       if (!credit || credit.rate_bps == null) return { refunded: true, duplicate: false };
       const refundedRows = await store.sql.prepare("SELECT refund_cents FROM referral_commissions WHERE sale_id = ? AND kind = 'refund'").all(id);

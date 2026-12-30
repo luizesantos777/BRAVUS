@@ -2,7 +2,7 @@ import { reportingGatewayCost, partnerGatewayCostLabel } from './partner-busines
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { Check, ChevronLeft, ChevronRight, FileImage, LoaderCircle, X } from 'lucide-react';
-import { attendantSaleFee, dateLabel, money, saleEarnings, saleStatusLabel } from './domain.ts';
+import { attendantSaleFee, dateLabel, money, saleEarnings, saleStatusLabel, saleTariffAmount } from './domain.ts';
 import type { AdminAttendant, AdminSale, AdminSalesPage, SaleStatus } from './domain.ts';
 import type { AdminClient } from './admin-client.ts';
 import ReceiptDuplicateWarning from './ReceiptDuplicateWarning.tsx';
@@ -19,18 +19,23 @@ function ReviewModal({ title, close, busy = false, children }: { title: string; 
 
 function SaleValues({ sale, partner, team }: { sale: AdminSale; partner: boolean; team: boolean }) {
   const gatewayCost = reportingGatewayCost(sale.amountCents);
+  const wholesale = sale.teamPaysFullTariff === 1 && sale.teamBaseFeeBps != null && sale.teamBaseFixedFeeCents != null
+    ? saleTariffAmount(sale.amountCents, { feeBps: sale.teamBaseFeeBps, fixedFeeCents: sale.teamBaseFixedFeeCents }) : null;
+  const margin = sale.teamMarginCents ?? 0;
+  const teamBreakdown: [string, number][] = wholesale == null ? [] : [['Taxa-base do parceiro', wholesale], ['Margem do parceiro', margin]];
   const outcome = sale.cancelledAt ? 'cancelado' : sale.status === 'pending' ? 'a liberar' : sale.status === 'rejected' ? 'recusado' : 'liberado';
   const values: [string, number][] = team ? [
     ['Valor da venda', sale.amountCents], ['Taxa registrada na venda', sale.feeCents], ['Taxa do atendente', attendantSaleFee(sale)],
-    [`Comissão ${outcome}`, saleEarnings(sale)],
+    ...teamBreakdown, [`Comissão ${outcome}`, saleEarnings(sale)],
   ] : partner ? [
     ['Valor da venda', sale.amountCents], ['Taxa da venda', sale.feeCents], [`Valor do parceiro ${outcome}`, saleEarnings(sale)],
     ['Custo do gateway Lucro Certo Pay', gatewayCost],
     [sale.status === 'approved' ? 'Lucro Lucro Certo Pay nas taxas' : 'Lucro Lucro Certo Pay projetado', sale.feeCents - gatewayCost],
   ] : [
     ['Valor da venda', sale.amountCents], ['Taxa registrada na venda', sale.feeCents], ['Taxa do atendente', attendantSaleFee(sale)],
-    ['Taxa da Lucro Certo Pay', sale.feeCents - attendantSaleFee(sale)], ['Custo do gateway Lucro Certo Pay', gatewayCost],
-    [sale.status === 'approved' ? 'Lucro Certo Pay após taxas' : 'Lucro Certo Pay projetado', sale.amountCents - gatewayCost - saleEarnings(sale)],
+    ...(wholesale == null ? [['Taxa da Lucro Certo Pay', sale.feeCents - attendantSaleFee(sale)] as [string, number]] : teamBreakdown),
+    ['Custo do gateway Lucro Certo Pay', gatewayCost],
+    [sale.status === 'approved' ? 'Lucro Certo Pay após taxas' : 'Lucro Certo Pay projetado', sale.amountCents - gatewayCost - saleEarnings(sale) - (wholesale == null ? 0 : margin)],
     [`Comissão ${sale.cancelledAt ? 'cancelada' : sale.status === 'pending' ? 'a liberar' : sale.status === 'rejected' ? 'recusada' : 'liberada'}`, saleEarnings(sale)],
   ];
   return <dl className={'review-values' + (partner ? ' partner-review-values' : '')}>{values.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{money(value)}</dd></div>)}</dl>;
@@ -80,7 +85,7 @@ export default function AdminSales({ client, attendants, refreshKey, resetKey = 
       <div className="review-sale-heading"><div><strong>{sale.attendantName}</strong><small>{dateLabel(sale.date)} às {sale.time} · {sale.checkoutName}</small></div><span className={`sale-status ${sale.status}`}>{saleStatusLabel(sale)}</span></div>
       <ReceiptDuplicateWarning sale={sale} />
       {sale.teamFeeBps != null && sale.teamFixedFeeCents != null && <p className="review-note">
-        <strong>Taxa aplicada ao atendente</strong> {tariffPercent.format(sale.teamFeeBps / 100)}% + {money(sale.teamFixedFeeCents)}
+        <strong>Taxa aplicada ao atendente</strong> {tariffPercent.format(sale.teamFeeBps / 100)}%{sale.teamFixedFeeCents > 0 && ` + ${money(sale.teamFixedFeeCents)}`}
       </p>}
       <SaleValues sale={sale} partner={partnerSale(sale)} team={team} />
       {!team && <p className="review-note">Custo do gateway de {partnerGatewayCostLabel()}. {partnerSale(sale) && <>A diferença entre a taxa registrada nesta venda e esse custo compõe o lucro Lucro Certo Pay nas taxas. O restante da venda fica para o parceiro. </>}Só vendas aprovadas entram no fechamento.</p>}

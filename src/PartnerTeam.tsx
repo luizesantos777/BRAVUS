@@ -19,7 +19,7 @@ function memberRates(member: PartnerTeamMember): RateFields {
 }
 
 function tariffLabel(tariff: SaleTariff) {
-  return `${numberLabel.format(tariff.feeBps / 100)}% + ${money(tariff.fixedFeeCents)}`;
+  return `${numberLabel.format(tariff.feeBps / 100)}%${tariff.fixedFeeCents > 0 ? ' + ' + money(tariff.fixedFeeCents) : ''}`;
 }
 
 function rateInput(fields: RateFields, minimum: SaleTariff, previous?: RateFields): AttendantRateInput {
@@ -30,11 +30,11 @@ function rateInput(fields: RateFields, minimum: SaleTariff, previous?: RateField
   };
 }
 
-function TeamRateFields({ values, minimum, onChange }: { values: RateFields; minimum: SaleTariff; onChange: (next: RateFields) => void }) {
+function TeamRateFields({ values, minimum, onChange, percentageOnly = false }: { values: RateFields; minimum: SaleTariff; onChange: (next: RateFields) => void; percentageOnly?: boolean }) {
   return <div className="partner-team-rates">
     <label>Comissão do atendente (%)<input inputMode="decimal" required value={values.commission} onChange={event => onChange({ ...values, commission: event.target.value })} /></label>
-    <label>Taxa da venda (%)<input inputMode="decimal" placeholder={`Mínimo de ${numberLabel.format(minimum.feeBps / 100)}%`} value={values.fee} onChange={event => onChange({ ...values, fee: event.target.value })} /></label>
-    <label>Taxa fixa por venda (R$)<input value={(minimum.fixedFeeCents / 100).toFixed(2).replace('.', ',')} readOnly /></label>
+    <label>Taxa da venda (%)<input inputMode="decimal" required={percentageOnly} placeholder={`Mínimo de ${numberLabel.format(minimum.feeBps / 100)}%`} value={values.fee} onChange={event => onChange({ ...values, fee: event.target.value })} /></label>
+    <label>Taxa fixa por venda (R$)<input value={(percentageOnly ? 0 : minimum.fixedFeeCents / 100).toFixed(2).replace('.', ',')} readOnly /></label>
   </div>;
 }
 
@@ -96,7 +96,7 @@ export default function PartnerTeam({ client, notify, onChange, viewBalances, re
     }
   }
 
-  const rateChanges = editing && team ? rateInput(editing.values, team.minimum, memberRates(editing.member)) : null;
+  const rateChanges = editing && team ? rateInput(editing.values, editing.member.teamPercentage?.partnerTariff ?? team.minimum, memberRates(editing.member)) : null;
   const hasRateChanges = !!rateChanges && Object.keys(rateChanges).length > 0;
   async function saveRates(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -211,8 +211,10 @@ export default function PartnerTeam({ client, notify, onChange, viewBalances, re
           </div>
           {editing?.member.id === member.id && <form className="admin-form partner-team-rate-editor" onSubmit={saveRates} aria-label={`Editar taxas de ${member.name}`}>
             <fieldset disabled={!!saving}>
-              <TeamRateFields values={editing.values} minimum={team.minimum} onChange={values => setEditing({ member, values })} />
-              <p className="section-description">A taxa fixa vem da sua conta. O novo percentual vale para os pagamentos confirmados após salvar.</p>
+              <TeamRateFields values={editing.values} minimum={member.teamPercentage?.partnerTariff ?? team.minimum} percentageOnly={!!member.teamPercentage} onChange={values => setEditing({ member, values })} />
+              <p className="section-description">{member.teamPercentage
+                ? `Este atendente paga só o percentual da venda. Sua margem é a diferença acima de ${tariffLabel(member.teamPercentage.partnerTariff)}.`
+                : 'A taxa fixa vem da sua conta. O novo percentual vale para os pagamentos confirmados após salvar.'}</p>
               {rateError && <p className="form-error" role="alert">{rateError}</p>}
               <div className="partner-team-actions">
                 <button type="button" className="button secondary" onClick={() => setEditing(null)}>Cancelar</button>

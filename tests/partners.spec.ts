@@ -97,7 +97,8 @@ test('administrador cadastra parceiro com link individual e venda de R$ 100 libe
   await amount.fill('1');await page.getByLabel('Observação do repasse manual', { exact: true }).fill('PIX de teste sem tarifa');
   await page.getByRole('button', { name: 'Registrar pagamento realizado', exact: true }).click();
   const confirmation = page.getByRole('dialog', { name: 'Confirmar repasse manual', exact: true });
-  await expect(confirmation).toContainText('1,00');await expect(confirmation).toContainText('0,00 de taxa');
+  await expect(confirmation).toContainText('PIX de R$ 1,00');
+  await expect(confirmation).toContainText('O saldo será reduzido nesse mesmo valor.');
   await confirmation.getByRole('button', { name: 'Voltar', exact: true }).click();
   await amount.fill('86');await page.getByRole('button', { name: 'Registrar pagamento realizado', exact: true }).click();
   await expect(confirmation).toContainText('86,00');await expect(confirmation).not.toContainText('85,50');

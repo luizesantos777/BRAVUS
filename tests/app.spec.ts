@@ -272,6 +272,9 @@ test('admin consulta fechamento, exporta CSV, confere alterações e baixa backu
   await expect(page.locator('.financial-table tbody tr')).toHaveCount(1);
   await expect(page.locator('.financial-metrics .profit')).toContainText('48,00');
   await expect(page.locator('.financial-explanation')).toContainText('59,50');
+  await expect(page.locator('.financial-metrics > div').filter({ hasText: 'Vendas após as taxas' })).toContainText('83,01');
+  await expect(page.locator('.financial-metrics > div').filter({ hasText: 'Comissão antes de ADS' })).toContainText('41,50');
+  await expect(page.locator('.financial-metrics > div').filter({ hasText: 'Custo calculado dos gateways' })).toContainText('8,00');
   await expect(page.locator('.financial-metrics > div').filter({ hasText: 'Valor gerado para repasse' })).toContainText('29,00');
   const csvPromise = page.waitForEvent('download'); await page.getByRole('button', { name: 'Exportar CSV' }).click();
   const csvDownload = await csvPromise, csvPath = info.outputPath('fechamento.csv'); await csvDownload.saveAs(csvPath);

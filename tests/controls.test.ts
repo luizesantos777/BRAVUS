@@ -15,7 +15,7 @@ import type { BackupStorage } from '../server/backups.ts';
 import { readAudit, readFinancialReport } from '../server/admin-controls.ts';
 import { financialCsv, financialReport } from '../src/admin-domain.ts';
 import type { FinancialReport } from '../src/admin-domain.ts';
-import { businessToday } from '../src/domain.ts';
+import { businessToday, saleEarnings } from '../src/domain.ts';
 import type { AdminPayout, AdminSale } from '../src/domain.ts';
 import { loadDatabasePushKeys } from '../server/push.ts';
 import { createClient } from '@libsql/client';
@@ -100,6 +100,53 @@ test('fechamento conta só aprovadas, preserva divisão histórica e separa lucr
   const filtered = await readFinancialReport(store, today, today, auth.id); assert.deepEqual(filtered.totals, report.totals);
   await assert.rejects(() => readFinancialReport(store, today, 'invalid'));
   await assert.rejects(() => readFinancialReport(store, today, today, 'unknown'));
+});
+
+for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: comissão individual usa o valor após as taxas antes de descontar ADS`, async t => {
+  const day = '2026-12-30', enabledAt = day + 'T14:00:00.000Z';
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-29T14:00:00.000Z') });
+  const store = await (driver === 'sqlite' ? PortalStore.open(':memory:') : PortalStore.open(libsqlDatabase(createClient({ url: 'file::memory:', intMode: 'number' }))));
+  try {
+    const { id } = await store.createAttendant('Atendente com comissão após taxas', 5000);
+    const other = await store.createAttendant('Outro atendente', 5000);
+    for (const account of [id, other.id]) await store.adminSetRate(account, { commission: '50', fee: '20', fixedFee: '3' }, actor);
+    const profile = await store.profile({ id });
+    t.mock.timers.setTime(Date.parse(enabledAt));
+    const individual = { effectiveFrom: day, effectiveAt: enabledAt, feeBps: 2000, fixedFeeCents: 300, commissionAfterFees: true };
+    await store.sql.prepare('UPDATE attendants SET partner_fee_rules = ? WHERE id = ?').run(JSON.stringify([...(profile.partnerFeeRules ?? []), individual]), id);
+
+    await store.recordSales({ id }, { date: day, sales: [{ amount: '395,80', checkoutId: 'main', time: '11:00', note: '', receipt }] }, 'fixture_net_commission_report');
+    const manual = (await store.sales({ id }))[0];
+    assert.deepEqual([manual.feeCents, manual.commissionMode, manual.attendantFeeCents, saleEarnings(manual)], [8216, 'net-share', 4108, 15682]);
+    await store.reviewSale(manual.id, { status: 'approved', note: '' }, actor);
+    await store.setCosts(id, day, 5300, 0, actor);
+    const report = await readFinancialReport(store, day, day, id);
+    assert.deepEqual([report.totals.grossCents, report.totals.gatewayFeeCents, report.totals.commissionCents, report.totals.adsCents, report.totals.netCommissionCents], [39580, 8216, 15682, 5300, 10382]);
+    assert.equal((await store.portal({ id }, 'all')).finance.availableCents, 10382);
+
+    t.mock.timers.setTime(Date.parse(day + 'T14:10:00.000Z'));
+    const record = (accountId: string, orderId: string, confirmedAt: string, date = day) => store.recordCheckoutSale({
+      orderId, accountId, amountCents: 10003, provider: 'beehive', date, time: '11:00', confirmedAt, receipt,
+    });
+    const previous = await record(id, 'fixture_checkout_before_net_commission', day + 'T13:59:00.000Z');
+    const current = await record(id, 'fixture_checkout_after_net_commission', day + 'T11:01:00-03:00', '2026-12-29');
+    const unchanged = await record(other.id, 'fixture_checkout_other_commission', day + 'T14:01:00.000Z');
+    for (const [accountId, saleId, mode, earnings] of [
+      [id, previous.saleId, 'gross-share-less-fees', 3850],
+      [id, current.saleId, 'net-share', 3851],
+      [other.id, unchanged.saleId, 'gross-share-less-fees', 3850],
+    ] as const) {
+      const sale = (await store.sales({ id: accountId })).find(item => item.id === saleId)!;
+      assert.equal(sale.feeCents, 2301);
+      assert.equal(sale.commissionMode, mode);
+      assert.equal(saleEarnings(sale), earnings);
+    }
+    await store.adminSetRate(id, { commission: '50', fee: '21', fixedFee: '3' }, actor);
+    assert.equal((await store.profile({ id })).partnerFeeRules?.at(-1)?.commissionAfterFees, true);
+    assert.equal((await store.sales({ id })).find(item => item.id === manual.id)?.feeCents, 8216);
+  } finally {
+    store.close();
+  }
 });
 
 test('fechamento usa o dia de Brasília para pagamentos e CSV protege fórmulas em nomes', () => {

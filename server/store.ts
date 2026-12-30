@@ -19,7 +19,7 @@ import { applyRequestedPartnerTariff } from './partner-tariff-migration.ts';
 import { isPdfReceipt } from '../src/receipt-types.ts';
 import type { VerifiedCheckoutSale } from './checkout-sales.ts';
 import { checkoutOrigins } from '../src/checkout-link.ts';
-import { saleTariffAmount, teamPercentageMinimum } from '../src/domain.ts';
+import { commissionShare, saleTariffAmount, teamPercentageMinimum } from '../src/domain.ts';
 import type { PartnerTeamView, SaleTariff, TeamPercentageTariff } from '../src/domain.ts';
 import { effectiveTeamTariff, readTeamMarginDays, teamMarginSchema, teamSaleMargin, teamSaleMarginAfterRefund, teamTariffFloor } from './team-margins.ts';
 import { readPartnerAdminDashboard, readPartnerAdminReport } from './partner-admin.ts';
@@ -692,11 +692,13 @@ export class PortalStore {
     if (tariff) {
       const now = new Date();
       const effectiveFrom = businessToday(now);
-      const effectiveAt = team ? now.toISOString() : undefined;
-      const rules = (JSON.parse(before.tariff) as PartnerFeeRule[]).filter(rule => effectiveAt
+      const previousRules = JSON.parse(before.tariff) as PartnerFeeRule[];
+      const commissionAfterFees = !team && partnerTariffAt(previousRules).commissionAfterFees;
+      const effectiveAt = team || commissionAfterFees ? now.toISOString() : undefined;
+      const rules = previousRules.filter(rule => effectiveAt
         ? rule.effectiveAt !== effectiveAt
         : rule.effectiveFrom !== effectiveFrom);
-      rules.push({ effectiveFrom, ...tariff, ...(effectiveAt && { effectiveAt }) });
+      rules.push({ effectiveFrom, ...tariff, ...(effectiveAt && { effectiveAt }), ...(commissionAfterFees && { commissionAfterFees }) });
       rules.sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
       rulesJson = JSON.stringify(rules);
       await this.sql.prepare('UPDATE attendants SET partner_fee_rules = ? WHERE id = ?').run(rulesJson, id);
@@ -989,19 +991,20 @@ export class PortalStore {
     let attendantFeeCents = allocatedSaleFee(feeCents, profile.accountKind);
     const owner = profile.accountKind === 'attendant' ? await this.teamOwner(profile.id) : null;
     // A equipe usa a tarifa vigente na confirmação. Comprovantes antigos podem trazer somente o dia do pedido.
-    const confirmed = owner && sale.confirmedAt ? new Date(sale.confirmedAt) : null;
-    const tariffDate = confirmed ? businessToday(confirmed) : date;
-    let configured = partnerTariffAt(profile.partnerFeeRules, tariffDate, confirmed?.toISOString());
+    const confirmed = sale.confirmedAt ? new Date(sale.confirmedAt) : null;
+    const confirmedAt = confirmed?.toISOString();
+    const confirmationDate = confirmed ? businessToday(confirmed) : date;
+    let configured = partnerTariffAt(profile.partnerFeeRules, confirmationDate, confirmedAt);
     let percentage = owner ? configured.teamPercentage : undefined;
     if (percentage) {
       const minimum = teamPercentageMinimum(configured.feeBps, percentage.partnerTariff);
       // Already paid orders below the new checkout minimum keep the preceding tariff structure.
       if (minimum == null || amountCents < minimum) {
-        configured = partnerTariffAt(profile.partnerFeeRules?.filter(rule => !rule.teamPercentage), tariffDate, confirmed?.toISOString());
+        configured = partnerTariffAt(profile.partnerFeeRules?.filter(rule => !rule.teamPercentage), confirmationDate, confirmedAt);
         percentage = undefined;
       }
     }
-    const base = owner ? percentage?.partnerTariff ?? teamTariffFloor(owner.rules, tariffDate, sale.provider) : null;
+    const base = owner ? percentage?.partnerTariff ?? teamTariffFloor(owner.rules, confirmationDate, sale.provider) : null;
     const teamTariff = percentage ? { feeBps: configured.feeBps, fixedFeeCents: 0 }
       : base ? effectiveTeamTariff(base, configured.effectiveFrom ? configured.feeBps : undefined) : null;
     let marginCents = 0;
@@ -1010,9 +1013,15 @@ export class PortalStore {
       marginCents = teamSaleMargin(amountCents, base, teamTariff);
       attendantFeeCents = percentage ? feeCents : allocatedSaleFee(feeCents - marginCents, profile.accountKind) + marginCents;
     }
+    const commissionAfterFees = profile.accountKind === 'attendant' && !owner
+      && partnerTariffAt(profile.partnerFeeRules, confirmationDate, confirmedAt ?? createdAt).commissionAfterFees;
+    const commissionMode = commissionAfterFees ? 'net-share' : 'gross-share-less-fees';
+    if (commissionAfterFees) {
+      attendantFeeCents = commissionShare(amountCents, profile.commissionBps) - commissionShare(amountCents - feeCents, profile.commissionBps);
+    }
     const receiptId = randomUUID(), id = randomUUID();
     await this.sql.prepare('INSERT INTO receipts VALUES (?, ?, ?, ?, ?)').run(receiptId, profile.id, receipt.name, receipt.mime, receipt.bytes);
-    await this.sql.prepare("INSERT INTO sales (id, attendant_id, batch_id, date, time, checkout_id, checkout_name, amount_cents, fee_cents, commission_bps, goal_cents, note, receipt_id, created_at, status, review_note, reviewed_at, commission_mode, attendant_fee_cents, gateway_cost_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'gross-share-less-fees', ?, ?)").run(id, profile.id, batchId, date, time, checkout.id, checkout.name, amountCents, feeCents, profile.commissionBps, 0, note, receiptId, createdAt, approved ? 'approved' : 'pending', approved ? approvalNote : '', approved ? createdAt : null, attendantFeeCents, profile.accountKind === 'partner' ? sale.gatewayCostCents ?? partnerGatewayCost(amountCents, this.gatewayConfig?.active.cost) : null);
+    await this.sql.prepare('INSERT INTO sales (id, attendant_id, batch_id, date, time, checkout_id, checkout_name, amount_cents, fee_cents, commission_bps, goal_cents, note, receipt_id, created_at, status, review_note, reviewed_at, commission_mode, attendant_fee_cents, gateway_cost_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(id, profile.id, batchId, date, time, checkout.id, checkout.name, amountCents, feeCents, profile.commissionBps, 0, note, receiptId, createdAt, approved ? 'approved' : 'pending', approved ? approvalNote : '', approved ? createdAt : null, commissionMode, attendantFeeCents, profile.accountKind === 'partner' ? sale.gatewayCostCents ?? partnerGatewayCost(amountCents, this.gatewayConfig?.active.cost) : null);
     if (owner && base && teamTariff) await this.sql.prepare(`INSERT INTO partner_team_sales
       (sale_id, partner_id, base_fee_bps, base_fixed_fee_cents, team_fee_bps, team_fixed_fee_cents, margin_cents, full_tariff)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, owner.id, base.feeBps, base.fixedFeeCents, teamTariff.feeBps, teamTariff.fixedFeeCents, marginCents, percentage ? 1 : 0);
@@ -1106,15 +1115,23 @@ export class PortalStore {
       if (existing.payload_hash !== payloadHash) throw new PortalError(409, 'Este envio já foi registrado com outros dados. Confira o histórico e atualize a página antes de lançar novas vendas.');
       return { duplicate: true, count: normalized.length };
     }
-      // Resolve a partner's dated rate under the same write lock as the sales,
-      // so another instance applying the requested rule cannot leave a stale fee.
-      const settlementProfile = profile.accountKind === 'partner' ? await store.profile(auth) : profile;
-      const partnerCheckout = settlementProfile.accountKind === 'partner' ? accountCheckouts(await store.checkoutsFor(auth), 'partner', settlementProfile.partnerFeeRules, batch.date)[0] : undefined;
+      // Read the dated settlement rule under the same lock as the recorded sale.
+      const settlementProfile = await store.profile(auth);
+      const reprice = settlementProfile.accountKind === 'partner' || partnerTariffAt(settlementProfile.partnerFeeRules, batch.date).commissionAfterFees;
+      const settlementCheckouts = reprice
+        ? accountCheckouts(await store.checkoutsFor(auth), settlementProfile.accountKind, settlementProfile.partnerFeeRules, batch.date)
+        : null;
       const batchId = randomUUID(), createdAt = new Date().toISOString();
       (await store.sql.prepare('INSERT INTO batches VALUES (?, ?, ?, ?)').run(batchId, auth.id, requestKey, payloadHash));
       for (const row of normalized) {
-        const checkout = partnerCheckout ?? row.checkout;
-        const feeCents = partnerCheckout ? checkoutFee(row.amountCents, checkout) : row.feeCents;
+        const checkout = settlementCheckouts
+          ? settlementProfile.accountKind === 'partner' ? settlementCheckouts[0] : settlementCheckouts.find(item => item.id === row.checkout.id)
+          : row.checkout;
+        if (!checkout) return invalid('Selecione um checkout válido para cada venda.');
+        let feeCents = row.feeCents;
+        if (settlementCheckouts) {
+          try { feeCents = checkoutFee(row.amountCents, checkout); } catch (error) { return invalid((error as Error).message); }
+        }
         await store.insertRecordedSale({ ...row, profile: settlementProfile, batchId, date: batch.date, checkout, feeCents, createdAt });
       }
     await store.audit({ id: auth.id, name: profile.name }, 'sales.submitted', batchId, profile.name, null, { count: normalized.length, amountCents: normalized.reduce((sum, row) => sum + row.amountCents, 0), date: batch.date });

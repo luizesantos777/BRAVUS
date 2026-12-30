@@ -73,9 +73,9 @@ test('admin encontra faturamento e saldo de Raposo, acompanha repasses e atualiz
   await page.getByLabel('Atendente do repasse').selectOption(id);
   await page.getByLabel('Valor total a debitar do saldo (R$)').fill('20'); await page.getByLabel('Observação do repasse manual').fill('PIX sintético conferido');
   await page.getByRole('button', { name: 'Registrar pagamento realizado' }).click();
-  await expect(page.getByRole('dialog')).toContainText('17,50');
+  await expect(page.getByRole('dialog')).toContainText('20,00');
   await page.getByRole('button', { name: 'Confirmar PIX já realizado' }).click();
-  await expect(value('PIX já pagos')).toContainText('17,50'); await expect(value('Taxas de saque já debitadas')).toContainText('2,50');
+  await expect(value('PIX já pagos')).toContainText('20,00'); await expect(value('Taxas de saque já debitadas')).toContainText('0,00');
   await expect(value('Saldo disponível para repasse')).toContainText('21,50');
   await page.getByRole('button', { name: 'Fechamento', exact: true }).click();
   await page.getByLabel('Início do período').fill('2025-01-01'); await page.getByLabel('Atendente do relatório').selectOption(id); await page.getByRole('button', { name: 'Consultar fechamento' }).click();
@@ -270,15 +270,15 @@ test('admin consulta fechamento, exporta CSV, confere alterações e baixa backu
   await page.getByRole('button', { name: 'Fechamento', exact: true }).click();
   await page.getByLabel('Atendente do relatório').selectOption(id); await page.getByRole('button', { name: 'Consultar fechamento' }).click();
   await expect(page.locator('.financial-table tbody tr')).toHaveCount(1);
-  await expect(page.locator('.financial-metrics .profit')).toContainText('48,00');
-  await expect(page.locator('.financial-explanation')).toContainText('59,50');
+  await expect(page.locator('.financial-metrics .profit')).toContainText('50,50');
+  await expect(page.locator('.financial-explanation')).toContainText('62,00');
   await expect(page.locator('.financial-metrics > div').filter({ hasText: 'Vendas após as taxas' })).toContainText('83,01');
   await expect(page.locator('.financial-metrics > div').filter({ hasText: 'Comissão antes de ADS' })).toContainText('41,50');
   await expect(page.locator('.financial-metrics > div').filter({ hasText: 'Custo calculado dos gateways' })).toContainText('8,00');
-  await expect(page.locator('.financial-metrics > div').filter({ hasText: 'Valor gerado para repasse' })).toContainText('29,00');
+  await expect(page.locator('.financial-metrics > div').filter({ hasText: 'Valor gerado para repasse' })).toContainText('31,50');
   const csvPromise = page.waitForEvent('download'); await page.getByRole('button', { name: 'Exportar CSV' }).click();
   const csvDownload = await csvPromise, csvPath = info.outputPath('fechamento.csv'); await csvDownload.saveAs(csvPath);
-  const csv = readFileSync(csvPath, 'utf8'); expect(csv).toContain(`Gestão ${info.project.name}`); expect(csv).toContain('48,00'); expect(csv).not.toContain(token); expect(csv).not.toContain(adminKey); expect(csv).not.toContain('@example.com');
+  const csv = readFileSync(csvPath, 'utf8'); expect(csv).toContain(`Gestão ${info.project.name}`); expect(csv).toContain('50,50'); expect(csv).not.toContain(token); expect(csv).not.toContain(adminKey); expect(csv).not.toContain('@example.com');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath('fechamento-financeiro.png'), fullPage: true });
   await page.getByRole('button', { name: 'Histórico', exact: true }).click();
@@ -567,7 +567,7 @@ test('token individual: vendas, comprovante, PIX, ranking e repasses', async ({ 
   expect((await page.request.post('/api/admin/payouts', { headers: { Authorization: 'Bearer fixture_browser_admin_012345678901234567890123456789', 'Idempotency-Key': `fixture_token_manual_${info.project.name}` }, data: { attendantId: accountId, amount: '20', note: 'Pagamento manual de teste' } })).status()).toBe(201);
   await page.reload(); await page.getByRole('tab', { name: /^Repasses/ }).click();
   await expect(page.getByRole('cell', { name: 'Pago', exact: true })).toBeVisible();
-  await expect(page.locator('.payouts-panel')).toContainText('17,50');
+  await expect(page.locator('.payouts-panel')).toContainText('20,00');
   await expect(page.locator('.metric.balance')).toContainText(/22,78/);
   const another = await browser.newContext(); const otherPage = await another.newPage();
   await otherPage.goto(`http://127.0.0.1:4173/#/atendente/fixture_${info.project.name}_other_01234567890123456789`);
@@ -865,7 +865,7 @@ test('atendente confere seu valor e repasses sem exibir taxas de venda', async (
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
-test('taxa de saque aparece apenas quando o administrador confirma o repasse pago', async ({ page }, info) => {
+test('administrador registra o saldo integral sem taxa de saque', async ({ page }, info) => {
   const admin = { Authorization: 'Bearer fixture_browser_admin_012345678901234567890123456789' };
   const token = `fixture_${info.project.name}_payout_timing_01234567890123456789`, name = `Repasse sem taxa antecipada ${info.project.name}`;
   const headers = { Authorization: `Bearer ${token}` };
@@ -884,17 +884,19 @@ test('taxa de saque aparece apenas quando o administrador confirma o repasse pag
   await page.goto('/#/admin'); await page.getByLabel('Chave administrativa').fill('fixture_browser_admin_012345678901234567890123456789'); await page.getByRole('button', { name: 'Entrar na administração' }).click();
   await page.getByRole('button', { name: 'Repasses', exact: true }).click(); await page.getByLabel('Atendente dos saldos').selectOption(initial.profile.id);
   await page.getByRole('button', { name: 'Usar saldo total' }).click(); await page.getByLabel('Observação do repasse manual').fill('Pagamento sintético conferido');
-  await page.getByRole('button', { name: 'Registrar pagamento realizado' }).click(); await expect(page.getByRole('dialog')).toContainText('39,00');
+  await page.getByRole('button', { name: 'Registrar pagamento realizado' }).click(); await expect(page.getByRole('dialog')).toContainText('41,50');
   await page.getByRole('button', { name: 'Voltar', exact: true }).click(); expect((await ownPortal()).finance.withdrawalFeeCents).toBe(0);
   await page.getByRole('button', { name: 'Registrar pagamento realizado' }).click(); await page.getByRole('button', { name: 'Confirmar PIX já realizado' }).click();
-  const card = page.locator('.admin-payout').filter({ hasText: name }); await expect(card).toContainText('39,00 pagos no PIX');
-  const portal = await ownPortal(); expect(portal.finance.withdrawalFeeCents).toBe(250); expect(portal.payouts[0].withdrawalFeeCents).toBe(250);
-  expect(portal.finance.availableCents).toBe(0); expect(portal.finance.paidPayoutNetCents).toBe(3900);
-  await page.screenshot({ path: info.outputPath('admin-repasse-taxa-no-pagamento.png'), fullPage: true });
+  const card = page.locator('.admin-payout').filter({ hasText: name }); await expect(card).toContainText('41,50 pagos no PIX');
+  const portal = await ownPortal(); expect(portal.finance.withdrawalFeeCents).toBe(0); expect(portal.payouts[0].withdrawalFeeCents).toBe(0);
+  expect(portal.finance.availableCents).toBe(0); expect(portal.finance.paidPayoutNetCents).toBe(4150);
+  await page.screenshot({ path: info.outputPath('admin-repasse-integral.png'), fullPage: true });
   await page.goto(`/#/atendente/${token}`);
   await page.getByRole('tab', { name: /^Repasses/ }).click();
   await expect(page.getByRole('cell', { name: 'Pago', exact: true })).toBeVisible();
-  await expect(page.getByRole('cell', { name: /39,00/ })).toBeVisible();
+  const payoutCells = page.locator('.payouts-panel tbody tr').getByRole('cell');
+  await expect(payoutCells.nth(1)).toContainText('41,50');
+  await expect(payoutCells.nth(2)).toContainText('41,50');
   await expect(page.locator('.financial-panel')).not.toContainText('TAXAS + SAQUES');
   await page.reload();
   await expect(page.locator('.financial-panel')).not.toContainText('TAXAS + SAQUES');

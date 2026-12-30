@@ -847,7 +847,7 @@ test('alterar perfil não muda comissão ou token e ranking não expõe PIX ou t
   assert.equal(JSON.stringify(ranking).includes('pix@example.com'), false);
   assert.deepEqual(Object.keys(ranking[0]).sort(), ['count', 'grossCents', 'id', 'mine', 'name', 'photoUrl']);
 });
-test('somente administrador registra repasse manual e uma repetição não debita nem cobra a taxa duas vezes', async t => {
+test('somente administrador registra PIX integral e uma repetição não debita duas vezes', async t => {
   const { call, submit, a } = await fixture(t); await submit();
   const key = 'fixture_manual_payment_0123456789';
   const pay = (amount = '20', credential = adminKey, requestKey = key) => call('/api/admin/payouts', credential, { method: 'POST', headers: { 'Idempotency-Key': requestKey }, body: JSON.stringify({ attendantId: a.id, amount, note: 'PIX conferido', withdrawalFeeCents: 0, gatewayFeeCents: 0 }) });
@@ -855,14 +855,14 @@ test('somente administrador registra repasse manual e uma repetição não debit
   assert.equal((await call('/api/payouts', tokenA, { method: 'POST', body: JSON.stringify({ amount: '20' }) })).status, 410);
   assert.equal((await pay()).status, 400);
   await call('/api/profile', tokenA, { method: 'PATCH', body: JSON.stringify({ name: 'Ana', email: '', phone: '', pixType: 'email', pixKey: 'manual@example.com', pixOwner: 'Ana' }) });
-  for (const amount of ['2.50', '31', '-1']) assert.equal((await pay(amount)).status, 400);
+  for (const amount of ['0', '31', '-1']) assert.equal((await pay(amount)).status, 400);
   assert.equal((await pay('20', adminKey, '')).status, 400);
   const responses = await Promise.all([pay(), pay()]); assert.deepEqual(responses.map(response => response.status), [201, 201]);
   assert.deepEqual((await Promise.all(responses.map(response => response.json()))).map(value => value.duplicate).sort(), [false, true]);
   const portal = await (await call('/api/portal')).json();
   assert.equal(portal.payouts.length, 1); assert.equal(portal.payouts[0].status, 'paid'); assert.equal(portal.payouts[0].amountCents, 2000);
-  assert.equal(portal.payouts[0].withdrawalFeeCents, 250); assert.equal(portal.payouts[0].gatewayFeeCents, 500);
-  assert.equal(portal.finance.availableCents, 1000); assert.equal(portal.finance.paidPayoutNetCents, 1750); assert.equal(portal.finance.pendingPayoutCents, 0);
+  assert.equal(portal.payouts[0].withdrawalFeeCents, 0); assert.equal(portal.payouts[0].gatewayFeeCents, 0);
+  assert.equal(portal.finance.availableCents, 1000); assert.equal(portal.finance.paidPayoutNetCents, 2000); assert.equal(portal.finance.pendingPayoutCents, 0);
   assert.equal((await pay('21')).status, 409);
   assert.equal((await pay('20', adminKey, 'fixture_other_manual_0123456789')).status, 400);
   const audit = await (await call('/api/admin/audit?action=payout.paid', adminKey)).json(); assert.equal(audit.total, 1);
@@ -1066,7 +1066,7 @@ test('administração mostra faturamento e saldo acumulados por atendente antes 
   const portal = await (await call('/api/portal?period=all', token)).json();
   view = await dashboard(); own = view.attendants.find((item: { id: string }) => item.id === account.id);
   assert.deepEqual(own.finance, portal.finance); assert.equal(own.finance.availableCents, 12588);
-  assert.equal(own.finance.pendingPayoutCents, 2000); assert.equal(own.finance.paidPayoutNetCents, 750); assert.equal(own.finance.withdrawalFeeCents, 452);
+  assert.equal(own.finance.pendingPayoutCents, 2000); assert.equal(own.finance.paidPayoutNetCents, 1000); assert.equal(own.finance.withdrawalFeeCents, 202);
   await store.setAttendantActive(account.id, { active: false });
   own = (await dashboard()).attendants.find((item: { id: string }) => item.id === account.id);
   assert.equal(own.active, false); assert.deepEqual(own.finance, portal.finance);
@@ -1295,8 +1295,8 @@ test('cancelamento bloqueia repasse sem cobertura e mantém pagamentos já feito
     let portal = await (await call('/api/portal')).json();
     assert.equal(portal.finance.availableCents, -2000); assert.equal(portal.finance.grossCents, 0);
     if (paid) {
-      assert.equal(portal.payouts[0].status, 'paid'); assert.equal(portal.payouts[0].withdrawalFeeCents, 250); assert.equal(portal.payouts[0].gatewayFeeCents, 500);
-      assert.equal(portal.finance.paidPayoutNetCents, 1750);
+      assert.equal(portal.payouts[0].status, 'paid'); assert.equal(portal.payouts[0].withdrawalFeeCents, 0); assert.equal(portal.payouts[0].gatewayFeeCents, 0);
+      assert.equal(portal.finance.paidPayoutNetCents, 2000);
     } else {
       const blocked = await finish('paid'); assert.equal(blocked.status, 400); assert.match((await blocked.json()).error, /Saldo insuficiente/);
       portal = await (await call('/api/portal')).json(); assert.equal(portal.payouts[0].status, 'pending'); assert.equal(portal.payouts[0].withdrawalFeeCents, 0);
@@ -1350,7 +1350,7 @@ test('limite novo do checkout preserva taxas de vendas antigas acima de R$ 3.000
   } finally { store?.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 
-test('padrão de 50% divide taxas do gateway e do saque em 50% para cada parte sem aceitar valores manipulados', async t => {
+test('padrão de 50% divide taxas da venda e mantém repasses sem taxa', async t => {
   const { call, submit, store } = await fixture(t, { defaultCheckoutRates: true });
   const token = 'fixture_fifty_percent_attendant_01234567890123456789';
   const created = await call('/api/admin/attendants', adminKey, { method: 'POST', body: JSON.stringify({ name: 'Regra de 50%', token }) });
@@ -1366,7 +1366,7 @@ test('padrão de 50% divide taxas do gateway e do saque em 50% para cada parte s
   await call(`/api/admin/attendants/${account.attendantId}/costs`, adminKey, { method: 'POST', body: JSON.stringify({ date: businessToday(), ads: '2', withdrawalFee: '0' }) });
   await call('/api/profile', token, { method: 'PATCH', body: JSON.stringify({ name: 'Regra 50', email: '', phone: '', pixType: 'email', pixKey: 'fifty@example.com', pixOwner: 'Regra 50' }) });
   const request = (amount: string) => legacyRequest(store, token, { amount, withdrawalFeeCents: 0, status: 'paid' });
-  assert.equal((await request('2,50')).status, 400);
+  assert.equal((await request('0')).status, 400);
   assert.equal((await request('85,17')).status, 400);
   const concurrent = await Promise.all([request('85,16'), request('85,16')]);
   assert.deepEqual(concurrent.map(response => response.status).sort(), [201, 400]);
@@ -1382,9 +1382,9 @@ test('padrão de 50% divide taxas do gateway e do saque em 50% para cada parte s
   const paidTwice = await Promise.all([finish(second.id, 'paid'), finish(second.id, 'paid')]);
   assert.deepEqual(paidTwice.map(response => response.status).sort(), [200, 400]);
   portal = await (await call('/api/portal', token)).json();
-  assert.equal(portal.finance.withdrawalFeeCents, 250); assert.equal(portal.payouts.find((item: { id: string }) => item.id === second.id).withdrawalFeeCents, 250);
-  assert.equal(portal.finance.availableCents, 0); assert.equal(portal.finance.paidPayoutNetCents, 8266); assert.equal(portal.finance.feeCents, 1534);
-  assert.equal(portal.payouts.find((item: { id: string }) => item.id === second.id).gatewayFeeCents, 500);
+  assert.equal(portal.finance.withdrawalFeeCents, 0); assert.equal(portal.payouts.find((item: { id: string }) => item.id === second.id).withdrawalFeeCents, 0);
+  assert.equal(portal.finance.availableCents, 0); assert.equal(portal.finance.paidPayoutNetCents, 8516); assert.equal(portal.finance.feeCents, 1284);
+  assert.equal(portal.payouts.find((item: { id: string }) => item.id === second.id).gatewayFeeCents, 0);
   assert.equal((await finish(second.id, 'paid')).status, 400);
 });
 
@@ -1469,7 +1469,7 @@ test('migração remove tarifas antecipadas de pedidos em análise sem alterar r
     assert.equal((await store.portal(auth)).finance.withdrawalFeeCents, 500);
     (await store.markPayout(pending.id, 'paid', 'Pagamento posterior'));
     store.close(); store = await PortalStore.open(file);
-    assert.equal((await store.portal(auth)).finance.withdrawalFeeCents, 750);
+    assert.equal((await store.portal(auth)).finance.withdrawalFeeCents, 500);
     assert.equal((await store.portal(auth)).finance.availableCents, balance);
   } finally { store?.close(); rmSync(directory, { recursive: true, force: true }); }
 });

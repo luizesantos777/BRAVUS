@@ -101,19 +101,19 @@ test('API da Vercel executa vendas, aprovação, ADS e repasse em libSQL persist
   const paid = await Promise.all([payout(call), payout(second)]); assert.deepEqual(paid.map(response => response.status), [201, 201]);
   assert.deepEqual((await Promise.all(paid.map(response => response.json()))).map(result => result.duplicate).sort(), [false, true]);
   portal = await (await second('/api/portal', token)).json();
-  assert.equal(portal.finance.availableCents, 0); assert.equal(portal.finance.paidPayoutNetCents, 3700); assert.equal(portal.payouts[0].withdrawalFeeCents, 250);
-  assert.equal(portal.payouts[0].gatewayFeeCents, 500); assert.equal(JSON.stringify(portal).includes(env.TURSO_AUTH_TOKEN), false);
+  assert.equal(portal.finance.availableCents, 0); assert.equal(portal.finance.paidPayoutNetCents, 3950); assert.equal(portal.payouts[0].withdrawalFeeCents, 0);
+  assert.equal(portal.payouts[0].gatewayFeeCents, 0); assert.equal(JSON.stringify(portal).includes(env.TURSO_AUTH_TOKEN), false);
   for (const api of [call, second]) {
     const response = await api('/api/admin/dashboard?refresh=1', adminKey); assert.equal(response.status, 200);
     const dashboard = await response.json(); assert.deepEqual(dashboard.attendants[0].finance, portal.finance);
-    assert.equal(dashboard.attendants[0].finance.grossCents, 10000); assert.equal(dashboard.attendants[0].finance.paidPayoutNetCents, 3700);
+    assert.equal(dashboard.attendants[0].finance.grossCents, 10000); assert.equal(dashboard.attendants[0].finance.paidPayoutNetCents, 3950);
   }
   const cancel = (api: typeof call) => api('/api/admin/sales/' + sale.id + '/cancel', adminKey, { method: 'POST', body: JSON.stringify({ note: 'Aprovação corrigida no teste' }) });
   const cancelled = await Promise.all([cancel(call), cancel(second)]); assert.deepEqual(cancelled.map(response => response.status).sort(), [200, 409]);
   for (const api of [call, second]) {
     const value = await (await api('/api/portal', token)).json();
     assert.ok(value.sales[0].cancelledAt); assert.equal(value.sales[0].reviewNote, 'Aprovação corrigida no teste');
-    assert.equal(value.finance.grossCents, 0); assert.equal(value.finance.availableCents, -4150); assert.equal(value.finance.paidPayoutNetCents, 3700);
+    assert.equal(value.finance.grossCents, 0); assert.equal(value.finance.availableCents, -4150); assert.equal(value.finance.paidPayoutNetCents, 3950);
   }
 });
 test('handler aceita corpo já interpretado pela Vercel e aplica o limite de envio', async t => {

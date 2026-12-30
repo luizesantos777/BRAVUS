@@ -92,11 +92,11 @@ test('fechamento conta só aprovadas, preserva divisão histórica e separa lucr
   const report = await readFinancialReport(store, today, today);
   assert.equal(report.totals.count, 2); assert.equal(report.totals.pendingCount, 1);
   assert.equal(report.totals.grossCents, 20000); assert.equal(report.totals.gatewayFeeCents, 2567);
-  assert.equal(report.totals.commissionCents, 8716); assert.equal(report.totals.netCommissionCents, 7366);
-  assert.equal(report.totals.paidPayoutCents, 2000); assert.equal(report.totals.paidPayoutNetCents, 1750);
-  assert.equal(report.totals.withdrawalGatewayFeeCents, 500); assert.equal(report.totals.businessWithdrawalFeeCents, 250);
+  assert.equal(report.totals.commissionCents, 8716); assert.equal(report.totals.netCommissionCents, 7616);
+  assert.equal(report.totals.paidPayoutCents, 2000); assert.equal(report.totals.paidPayoutNetCents, 2000);
+  assert.equal(report.totals.withdrawalGatewayFeeCents, 0); assert.equal(report.totals.businessWithdrawalFeeCents, 0);
   assert.equal(report.totals.gatewayCostCents, 1600);
-  assert.equal(report.totals.businessProfitCents, 9434); assert.equal(report.totals.cashMovementCents, 15050);
+  assert.equal(report.totals.businessProfitCents, 9684); assert.equal(report.totals.cashMovementCents, 15300);
   const filtered = await readFinancialReport(store, today, today, auth.id); assert.deepEqual(filtered.totals, report.totals);
   await assert.rejects(() => readFinancialReport(store, today, 'invalid'));
   await assert.rejects(() => readFinancialReport(store, today, today, 'unknown'));
@@ -123,6 +123,13 @@ for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: comissão i
     const report = await readFinancialReport(store, day, day, id);
     assert.deepEqual([report.totals.grossCents, report.totals.gatewayFeeCents, report.totals.commissionCents, report.totals.adsCents, report.totals.netCommissionCents], [39580, 8216, 15682, 5300, 10382]);
     assert.equal((await store.portal({ id }, 'all')).finance.availableCents, 10382);
+    const sharedAds = { effectiveFrom: day, shareBps: 5000 };
+    await store.sql.prepare('UPDATE attendants SET partner_fee_rules = ? WHERE id = ?')
+      .run(JSON.stringify([...(profile.partnerFeeRules ?? []), { ...individual, sharedAds }]), id);
+    const revised = await readFinancialReport(store, day, day, id);
+    assert.deepEqual([revised.totals.gatewayFeeCents, revised.totals.adsDebitedCents, revised.totals.netCommissionCents, revised.totals.businessProfitCents], [8216, 2650, 13032, 18673]);
+    const finance = (await store.portal({ id }, 'all')).finance;
+    assert.deepEqual([finance.adsCents, finance.adsDebitedCents, finance.availableCents], [5300, 2650, 13032]);
 
     t.mock.timers.setTime(Date.parse(day + 'T14:10:00.000Z'));
     const record = (accountId: string, orderId: string, confirmedAt: string, date = day) => store.recordCheckoutSale({
@@ -143,6 +150,7 @@ for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: comissão i
     }
     await store.adminSetRate(id, { commission: '50', fee: '21', fixedFee: '3' }, actor);
     assert.equal((await store.profile({ id })).partnerFeeRules?.at(-1)?.commissionAfterFees, true);
+    assert.deepEqual((await store.profile({ id })).partnerFeeRules?.at(-1)?.sharedAds, sharedAds);
     assert.equal((await store.sales({ id })).find(item => item.id === manual.id)?.feeCents, 8216);
   } finally {
     store.close();

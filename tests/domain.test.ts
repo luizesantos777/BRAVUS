@@ -108,17 +108,17 @@ test('vendas históricas preservam o desconto de 50% do bruto e a taxa inteira',
   assert.equal(saleEarnings(tiny), -199);
 });
 
-test('saque só cobra a metade de R$ 2,50 no pagamento; pedido pendente ou cancelado não gera taxa', () => {
+test('repasse pendente prevê o valor integral e pagamentos antigos preservam a taxa registrada', () => {
   const item = { ...sale(10000, '2026-10-21', 1699), commissionBps: 5000, commissionMode: 'gross-share-less-fees' as const };
   const payout = { id: 'payout', amountCents: 3301, withdrawalFeeCents: 0, status: 'pending' as const, requestedAt: '2026-10-21T12:00:00Z', paidAt: null, note: '' };
-  assert.equal(payoutExpectedNet(payout), 3051); assert.equal(payout.withdrawalFeeCents, 0);
+  assert.equal(payoutExpectedNet(payout), 3301); assert.equal(payout.withdrawalFeeCents, 0);
   const pending = calculateFinance([item], [], [payout], 'today', item.date);
   assert.equal(pending.availableCents, 0); assert.equal(pending.feeCents, 1699); assert.equal(pending.withdrawalFeeCents, 0); assert.equal(pending.pendingPayoutCents, 3301);
   const paid = calculateFinance([item], [], [{ ...payout, status: 'paid', withdrawalFeeCents: 250, paidAt: '2026-10-21T15:00:00Z' }], 'today', item.date);
   assert.equal(paid.availableCents, 0); assert.equal(paid.withdrawalFeeCents, 250); assert.equal(paid.paidPayoutNetCents, 3051);
   const cancelled = calculateFinance([item], [], [{ ...payout, status: 'cancelled', withdrawalFeeCents: 250 }], 'today', item.date);
   assert.equal(cancelled.availableCents, 3301); assert.equal(cancelled.feeCents, 1699);
-  assert.throws(() => validatePayoutAmount(250, 3301), /taxa/);
+  assert.doesNotThrow(() => validatePayoutAmount(1, 3301));
   assert.throws(() => validatePayoutAmount(3302, 3301), /saldo/);
   assert.doesNotThrow(() => validatePayoutAmount(251, 3301));
   assert.equal(payoutNet({ amountCents: 2000 }), 2000);

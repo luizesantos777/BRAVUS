@@ -90,7 +90,7 @@ export default function PartnerTeamPayout({ client, attendant, refreshKey, onPai
         if (!note.trim()) { setError('Informe uma observação ou referência do PIX.'); return; }
         try {
           const cents = amountToCents(amount);
-          validatePayoutAmount(cents, available, attendant.accountKind, 0);
+          validatePayoutAmount(cents, available);
           setConfirmation({ cents, destination });
         } catch (cause) {
           setError((cause as Error).message);

@@ -9,7 +9,7 @@ import { PortalStore } from '../server/store.ts';
 import { libsqlDatabase } from '../server/turso-database.ts';
 import { exclusiveCheckoutId } from '../server/partner-checkouts.ts';
 import { readAudit, readFinancialReport } from '../server/admin-controls.ts';
-import { businessToday, PARTNER_CHECKOUT, saleEarnings, withdrawalFees, validatePayoutAmount, payoutExpectedNet } from '../src/domain.ts';
+import { businessToday, PARTNER_CHECKOUT, saleEarnings, validatePayoutAmount, payoutExpectedNet } from '../src/domain.ts';
 import { disposeTestStore } from './test-cleanup.ts';
 
 const migration = 'partners-twelve-percent-history-2026-11-11-v1';
@@ -118,11 +118,9 @@ test('falha durante recálculo desfaz taxas, auditoria e marcador antes de tenta
 });
 
 test('parceiros têm saque zero, sem permitir valores inválidos nem retirar taxas históricas reais', () => {
-  assert.deepEqual(withdrawalFees('partner'), { withdrawalFeeCents: 0, gatewayFeeCents: 0 });
-  assert.deepEqual(withdrawalFees('attendant'), { withdrawalFeeCents: 250, gatewayFeeCents: 500 });
-  validatePayoutAmount(1, 1, 'partner');assert.throws(() => validatePayoutAmount(250, 300, 'attendant'));
-  for (const value of [0, -1, 1.1, NaN, Infinity]) assert.throws(() => validatePayoutAmount(value, 10000, 'partner'));
-  assert.throws(() => validatePayoutAmount(101, 100, 'partner'));
-  assert.equal(payoutExpectedNet({ amountCents: 1000, status: 'pending', withdrawalFeeCents: 0 }, 'partner'), 1000);
-  assert.equal(payoutExpectedNet({ amountCents: 1000, status: 'paid', withdrawalFeeCents: 250 }, 'partner'), 750);
+  validatePayoutAmount(1, 1); assert.doesNotThrow(() => validatePayoutAmount(250, 300));
+  for (const value of [0, -1, 1.1, NaN, Infinity]) assert.throws(() => validatePayoutAmount(value, 10000));
+  assert.throws(() => validatePayoutAmount(101, 100));
+  assert.equal(payoutExpectedNet({ amountCents: 1000, status: 'pending', withdrawalFeeCents: 0 }), 1000);
+  assert.equal(payoutExpectedNet({ amountCents: 1000, status: 'paid', withdrawalFeeCents: 250 }), 750);
 });

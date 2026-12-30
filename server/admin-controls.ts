@@ -9,7 +9,10 @@ export async function readFinancialReport(store: PortalStore, start: string, end
   try { validateDateRange(start, end); } catch (error) { throw new PortalError(400, (error as Error).message); }
   if (attendantId && !/^[a-zA-Z0-9_-]{1,100}$/.test(attendantId)) throw new PortalError(400, 'Atendente inválido.');
   return store.sql.transaction(async db => {
-    const attendants = await db.prepare('SELECT id, name, account_kind AS accountKind FROM attendants WHERE (? = \'\' OR id = ?)').all(attendantId, attendantId) as unknown as AdminAttendant[];
+    const accounts = await db.prepare('SELECT id, name, account_kind AS accountKind, partner_fee_rules FROM attendants WHERE (? = \'\' OR id = ?)').all(attendantId, attendantId);
+    const attendants = accounts.map(({ id, name, accountKind, partner_fee_rules }) => ({
+      id: String(id), name: String(name), accountKind: accountKind as AdminAttendant['accountKind'], partnerFeeRules: JSON.parse(String(partner_fee_rules)),
+    }));
     if (attendantId && !attendants.length) throw new PortalError(404, 'Atendente não encontrado.');
     const sales = await db.prepare(`SELECT s.attendant_id AS attendantId, s.date, s.status, s.amount_cents AS amountCents,
       s.fee_cents AS feeCents, s.gateway_cost_cents AS gatewayCostCents, s.attendant_fee_cents AS attendantFeeCents,

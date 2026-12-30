@@ -11,7 +11,7 @@ import { createArchive, restoreArchive } from '../server/backups.ts';
 import { teamSaleMarginAfterRefund } from '../server/team-margins.ts';
 import { readFinancialReport } from '../server/admin-controls.ts';
 import { financialCsv } from '../src/admin-domain.ts';
-import { businessToday, saleEarnings, withdrawalFees } from '../src/domain.ts';
+import { businessToday, saleEarnings } from '../src/domain.ts';
 import type { AdminSalesPage, Portal } from '../src/domain.ts';
 import { partnerAdminCsv } from '../src/partner-admin-domain.ts';
 import type { PartnerAdminDashboard, PartnerAdminReport } from '../src/partner-admin-domain.ts';
@@ -328,7 +328,7 @@ for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: parceiro ca
   assert.deepEqual(teamReport.attendants.map(row => row.attendantId), [memberId]);
   assert.equal(teamReport.totals.count, 2);
   assert.equal(teamReport.totals.grossCents, 20000);
-  assert.equal(teamReport.totals.paidPayoutNetCents, 1000 - withdrawalFees().withdrawalFeeCents);
+  assert.equal(teamReport.totals.paidPayoutNetCents, 1000);
   assert.ok(!('gatewayCostCents' in teamReport.totals));
   assert.match(partnerAdminCsv(teamReport), /Ana da equipe/);
   assert.equal((await get<PartnerAdminReport>(`${reports}&attendantId=${memberId}`)).totals.count, 2);

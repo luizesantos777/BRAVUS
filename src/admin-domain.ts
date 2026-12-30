@@ -1,5 +1,5 @@
 import { reportingGatewayCost } from './partner-business.ts';
-import { businessToday, calculateMarketingSummary, payoutNet, saleEarnings, validDate } from './domain.ts';
+import { businessToday, calculateMarketingSummary, dailyCommission, partnerTariffAt, payoutNet, saleEarnings, validDate } from './domain.ts';
 import type { AdminAttendant, AdminCost, AdminPayout, AdminSale, AccountKind, MarketingSummary, PartnerAdsCost } from './domain.ts';
 import type { ReferralPayoutState, ReferralPayoutView } from './referral-domain.ts';
 
@@ -43,7 +43,7 @@ export interface AuditEntry { id: string; createdAt: string; actorName: string; 
 export interface AuditPage { entries: AuditEntry[]; total: number; page: number; pageSize: number }
 export interface FinancialTotals {
   count: number; pendingCount: number; rejectedCount: number; grossCents: number;
-  gatewayFeeCents: number; gatewayCostCents: number; commissionCents: number; adsCents: number; adjustmentsCents: number;
+  gatewayFeeCents: number; gatewayCostCents: number; commissionCents: number; adsCents: number; adsDebitedCents: number; adjustmentsCents: number;
   netCommissionCents: number; paidPayoutCents: number; paidPayoutNetCents: number;
   withdrawalGatewayFeeCents: number; attendantWithdrawalFeeCents: number; businessWithdrawalFeeCents: number;
   businessProfitCents: number; cashMovementCents: number;
@@ -59,10 +59,10 @@ export interface BackupStatus { configured: boolean; destination: 'private-blob'
 export function validateDateRange(start: string, end: string) {
   if (!validDate(start) || !validDate(end) || start > end || end > businessToday()) throw new Error('Informe um período válido, com início até o fim e sem datas futuras.');
 }
-export function financialReport(input: { gatewayWithdrawals?: GatewayTransfer[]; attendants: Pick<AdminAttendant, 'id' | 'name' | 'accountKind'>[]; sales: (AdminSale & { teamMarginCents?: number | null })[]; costs: AdminCost[]; payouts: Pick<AdminPayout, 'attendantId' | 'amountCents' | 'status' | 'paidAt' | 'requestedAt' | 'withdrawalFeeCents' | 'gatewayFeeCents'>[]; partnerAds?: (PartnerAdsCost & { attendantId: string })[]; teamMargins?: { partnerId: string; date: string; amountCents: number }[] }, start: string, end: string, attendantId = ''): FinancialReport {
+export function financialReport(input: { gatewayWithdrawals?: GatewayTransfer[]; attendants: Pick<AdminAttendant, 'id' | 'name' | 'accountKind' | 'partnerFeeRules'>[]; sales: (AdminSale & { teamMarginCents?: number | null })[]; costs: AdminCost[]; payouts: Pick<AdminPayout, 'attendantId' | 'amountCents' | 'status' | 'paidAt' | 'requestedAt' | 'withdrawalFeeCents' | 'gatewayFeeCents'>[]; partnerAds?: (PartnerAdsCost & { attendantId: string })[]; teamMargins?: { partnerId: string; date: string; amountCents: number }[] }, start: string, end: string, attendantId = ''): FinancialReport {
   validateDateRange(start, end);
   const inside = (date: string) => date >= start && date <= end;
-  const empty = (): FinancialTotals => ({ count: 0, pendingCount: 0, rejectedCount: 0, grossCents: 0, gatewayFeeCents: 0, gatewayCostCents: 0, commissionCents: 0, adsCents: 0, adjustmentsCents: 0, netCommissionCents: 0, paidPayoutCents: 0, paidPayoutNetCents: 0, withdrawalGatewayFeeCents: 0, attendantWithdrawalFeeCents: 0, businessWithdrawalFeeCents: 0, businessProfitCents: 0, cashMovementCents: 0 });
+  const empty = (): FinancialTotals => ({ count: 0, pendingCount: 0, rejectedCount: 0, grossCents: 0, gatewayFeeCents: 0, gatewayCostCents: 0, commissionCents: 0, adsCents: 0, adsDebitedCents: 0, adjustmentsCents: 0, netCommissionCents: 0, paidPayoutCents: 0, paidPayoutNetCents: 0, withdrawalGatewayFeeCents: 0, attendantWithdrawalFeeCents: 0, businessWithdrawalFeeCents: 0, businessProfitCents: 0, cashMovementCents: 0 });
   const rows = new Map<string, FinancialRow>(input.attendants.filter(a => !attendantId || a.id === attendantId).map(a => [a.id, { ...empty(), attendantId: a.id, attendantName: a.name, accountKind: a.accountKind }]));
   const marginsOnSales = new Map<string, number>();
   const marginsByPartner = new Map<string, number>();
@@ -89,17 +89,39 @@ export function financialReport(input: { gatewayWithdrawals?: GatewayTransfer[];
   }
   const ownAds = new Map<string, number>();
   for (const cost of input.partnerAds ?? []) if (inside(cost.date) && rows.get(cost.attendantId)?.accountKind === 'partner') ownAds.set(cost.attendantId, (ownAds.get(cost.attendantId) ?? 0) + cost.adsCents);
+  for (const account of input.attendants) {
+    const row = rows.get(account.id), rule = partnerTariffAt(account.partnerFeeRules).sharedAds;
+    if (!row || row.accountKind !== 'attendant' || !rule) continue;
+    const applicable = (item: { date: string; attendantId: string }) => item.attendantId === account.id && inside(item.date) && item.date >= rule.effectiveFrom;
+    const days = new Map<string, { sales: AdminSale[]; ads: number }>();
+    function day(date: string) {
+      const existing = days.get(date);
+      if (existing) return existing;
+      const value = { sales: [] as AdminSale[], ads: 0 };
+      days.set(date, value);
+      return value;
+    }
+    for (const sale of input.sales) if (sale.status === 'approved' && applicable(sale)) day(sale.date).sales.push(sale);
+    for (const cost of input.costs) if (applicable(cost)) day(cost.date).ads += cost.adsCents;
+    for (const { sales, ads } of days.values()) {
+      const { commission, adsDebit } = dailyCommission(sales, ads, 'attendant', rule);
+      row.commissionCents += commission - sales.reduce((sum, sale) => sum + saleEarnings(sale), 0);
+      row.adsDebitedCents += adsDebit - ads;
+    }
+  }
   let partnerEarnings = 0, partnerChargedAds = 0, partnerOwnAds = 0;
   const totals = empty();
   for (const row of rows.values()) {
     row.businessWithdrawalFeeCents = row.withdrawalGatewayFeeCents - row.attendantWithdrawalFeeCents;
-    const debitAds = row.accountKind === 'partner' ? 0 : row.adsCents;
+    const cashAds = row.accountKind === 'partner' ? 0 : row.adsCents;
+    row.adsDebitedCents += cashAds;
+    const companyAds = cashAds - row.adsDebitedCents;
     // Partner ADS are reporting-only. Attendant ADS retain their existing debit. Payouts settle
     // an already accrued commission; subtracting them from profit again would double-count.
-    row.businessProfitCents = row.grossCents - row.gatewayCostCents - row.commissionCents - (marginsOnSales.get(row.attendantId) ?? 0) - row.businessWithdrawalFeeCents;
+    row.businessProfitCents = row.grossCents - row.gatewayCostCents - row.commissionCents - (marginsOnSales.get(row.attendantId) ?? 0) - row.businessWithdrawalFeeCents - companyAds;
     row.commissionCents += marginsByPartner.get(row.attendantId) ?? 0;
-    row.netCommissionCents = row.commissionCents - debitAds - row.adjustmentsCents - row.attendantWithdrawalFeeCents;
-    row.cashMovementCents = row.grossCents - row.gatewayCostCents - debitAds - row.adjustmentsCents - row.paidPayoutNetCents - row.withdrawalGatewayFeeCents;
+    row.netCommissionCents = row.commissionCents - row.adsDebitedCents - row.adjustmentsCents - row.attendantWithdrawalFeeCents;
+    row.cashMovementCents = row.grossCents - row.gatewayCostCents - cashAds - row.adjustmentsCents - row.paidPayoutNetCents - row.withdrawalGatewayFeeCents;
     if (row.accountKind === 'partner') {
       row.marketing = calculateMarketingSummary(row.commissionCents, row.adsCents, ownAds.get(row.attendantId) ?? 0);
       partnerEarnings += row.commissionCents;partnerChargedAds += row.adsCents;partnerOwnAds += row.marketing.ownAdsCents;

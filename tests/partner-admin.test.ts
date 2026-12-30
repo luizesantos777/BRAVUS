@@ -61,6 +61,60 @@ for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: 25% da equi
   }
 });
 
+for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: equipe cobra só 25% do atendente e separa a base de 15% mais R$ 2,00`, async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-29T14:00:00.000Z') });
+  const store = await (driver === 'sqlite' ? PortalStore.open(':memory:') : PortalStore.open(libsqlDatabase(createClient({ url: 'file::memory:', intMode: 'number' }))));
+  try {
+    const partner = await store.createPartner('Parceiro de teste');
+    const auth = { id: partner.id };
+    const { member } = await store.createPartnerTeamMember(auth, { name: 'Atendente com taxa percentual', fee: '24', commission: '100' }, 'fixture-full-tariff-member');
+    const other = (await store.createPartnerTeamMember(auth, { name: 'Outro atendente', fee: '24', commission: '100' }, 'fixture-other-tariff-member')).member;
+    const record = (amountCents: number, accountId = member.id) => store.recordCheckoutSale({
+      orderId: randomUUID(), accountId, amountCents, provider: 'beehive', date: '2026-12-29', time: '11:00', confirmedAt: new Date().toISOString(), receipt,
+    });
+    const historical = await record(42960);
+    const saved = await store.sql.prepare('SELECT partner_fee_rules FROM attendants WHERE id=?').get(member.id);
+    const rules = JSON.parse(String(saved?.partner_fee_rules));
+    t.mock.timers.setTime(Date.parse('2026-12-29T14:10:00.000Z'));
+    const teamPercentage = { partnerTariff: { feeBps: 1500, fixedFeeCents: 200 } };
+    rules.push({ effectiveFrom: '2026-12-29', effectiveAt: new Date().toISOString(), feeBps: 2500, fixedFeeCents: 0, teamPercentage });
+    await store.sql.prepare('UPDATE attendants SET partner_fee_rules=? WHERE id=?').run(JSON.stringify(rules), member.id);
+    assert.equal((await store.checkoutAttendant(member.id))?.minAmountCents, 2000);
+    assert.equal((await store.checkoutAttendant(other.id))?.minAmountCents, undefined);
+
+    const confirmed = await record(42960);
+    const atMinimum = await record(2000);
+    const previouslyAccepted = await record(1999);
+    const unmodified = await record(42960, other.id);
+    const { sales } = await store.adminSales('all', '', '1', auth);
+    const get = (id: string) => sales.find(row => row.id === id)!;
+    const sale = get(confirmed.saleId);
+    assert.deepEqual([sale.feeCents, sale.attendantFeeCents, saleEarnings(sale)], [10740, 10740, 32220]);
+    assert.deepEqual([sale.teamFeeBps, sale.teamFixedFeeCents, sale.teamBaseFeeBps, sale.teamBaseFixedFeeCents, sale.teamMarginCents, sale.teamPaysFullTariff],
+      [2500, 0, 1500, 200, 4096, 1]);
+    assert.deepEqual([get(atMinimum.saleId).feeCents, get(atMinimum.saleId).teamMarginCents], [500, 0]);
+    assert.equal(get(previouslyAccepted.saleId).teamPaysFullTariff, 0);
+    assert.equal(get(historical.saleId).feeCents, 10510);
+    assert.equal(get(unmodified.saleId).feeCents, 10510);
+    const expectedMargin = sales.reduce((total, item) => total + Number(item.teamMarginCents), 0);
+    assert.equal((await store.portal(auth, 'all')).finance.availableCents, expectedMargin);
+
+    await assert.rejects(store.setPartnerTeamMemberRate(auth, member.id, { fee: '15%' }), /cobrir a taxa fixa/);
+    const updated = await store.setPartnerTeamMemberRate(auth, member.id, { fee: '26%', fixedFee: '8' });
+    assert.deepEqual(updated.tariff, { feeBps: 2600, fixedFeeCents: 0 });
+    assert.deepEqual(updated.teamPercentage, teamPercentage);
+    assert.equal((await store.checkoutAttendant(member.id))?.minAmountCents, 1819);
+    const restored = await PortalStore.open(':memory:');
+    try {
+      await restoreArchive(await createArchive(store), restored);
+      assert.equal((await restored.adminSales('all', member.id)).sales.find(item => item.id === sale.id)?.teamMarginCents, 4096);
+      assert.equal((await restored.checkoutAttendant(member.id))?.minAmountCents, 1819);
+    } finally { restored.close(); }
+  } finally {
+    store.close();
+  }
+});
+
 test('um estorno parcial nunca aumenta a margem por arredondamento', () => {
   assert.equal(teamSaleMarginAfterRefund(5, 1, { feeBps: 1200, fixedFeeCents: 200 }, { feeBps: 2000, fixedFeeCents: 200 }), 0);
 });

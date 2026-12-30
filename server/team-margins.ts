@@ -12,6 +12,7 @@ export const teamMarginSchema = `
     team_fee_bps INTEGER NOT NULL,
     team_fixed_fee_cents INTEGER NOT NULL,
     margin_cents INTEGER NOT NULL CHECK (margin_cents >= 0),
+    full_tariff INTEGER NOT NULL DEFAULT 0 CHECK (full_tariff IN (0, 1)),
     refunded_cents INTEGER NOT NULL DEFAULT 0 CHECK (refunded_cents >= 0)
   );
   CREATE INDEX IF NOT EXISTS partner_team_sales_partner ON partner_team_sales(partner_id);
@@ -22,8 +23,8 @@ export const teamMarginSchema = `
   );`;
 
 export function teamTariffFloor(rules: PartnerFeeRule[], date?: string, provider?: string): SaleTariff {
-  const { effectiveFrom, ...tariff } = partnerTariffAt(rules, date);
-  return checkoutProviderTariff(tariff, provider, Boolean(effectiveFrom));
+  const { effectiveFrom, feeBps, fixedFeeCents } = partnerTariffAt(rules, date);
+  return checkoutProviderTariff({ feeBps, fixedFeeCents }, provider, Boolean(effectiveFrom));
 }
 
 export function effectiveTeamTariff(base: SaleTariff, individualFeeBps = base.feeBps): SaleTariff {

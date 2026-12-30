@@ -76,7 +76,7 @@ export default function Admin() {
       setRateCommission((item.commissionBps / 100).toFixed(2));
       const tariff = item.partnerFeeRules?.length ? partnerTariffAt(item.partnerFeeRules, businessToday()) : null;
       setAttendantFee(tariff ? (tariff.feeBps / 100).toFixed(2) : '');
-      setAttendantFixedFee(item.teamRateMinimum ? (item.teamRateMinimum.fixedFeeCents / 100).toFixed(2) : tariff ? (tariff.fixedFeeCents / 100).toFixed(2) : '');
+      setAttendantFixedFee(tariff?.teamPercentage ? '0.00' : item.teamRateMinimum ? (item.teamRateMinimum.fixedFeeCents / 100).toFixed(2) : tariff ? (tariff.fixedFeeCents / 100).toFixed(2) : '');
     }
     setError('');
   }

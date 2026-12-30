@@ -715,8 +715,7 @@ test('limites do lançamento manual não aparecem no cartão de checkout públic
   const publicCheckout = page.getByRole('region', { name: 'Checkout Lucro Certo Pay' });
   await expect(publicCheckout.getByRole('link', { name: 'Abrir checkout' })).toBeVisible();
   await expect(publicCheckout.locator('.checkout-limit')).toBeHidden();
-  await expect(page.locator('.manual-pix-limit')).toContainText('6,00');
-  await expect(page.locator('.manual-pix-limit')).not.toContainText('%');
+  await expect(page.locator('.manual-pix-card')).toHaveCount(0);
   await page.getByLabel('Valor bruto venda 1', { exact: true }).fill('1000');
   await page.getByLabel('Checkout venda 1', { exact: true }).selectOption('main');
   await expect(page.getByLabel('Resumo da venda 1')).not.toContainText('151,99');

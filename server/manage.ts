@@ -5,6 +5,7 @@ import { backup } from 'node:sqlite';
 import { amountToCents, DEFAULT_COMMISSION_BPS, percentageToBps } from '../src/domain.ts';
 import { restoreArchive, verifyArchive } from './backups.ts';
 import { appendAudit } from './controls-schema.ts';
+import { activateCommissionPolicy } from './commission-policy.ts';
 
 const [command, ...args] = process.argv.slice(2);
 const flag = (name: string, fallback = '') => { const index = args.indexOf(`--${name}`); return index < 0 ? fallback : (args[index + 1] ?? ''); };
@@ -56,6 +57,8 @@ try {
     console.log(`Backup consistente do banco salvo em ${output}. Proteja esse arquivo como os dados originais.`);
   } else if (command === 'list-attendants') {
     console.log(JSON.stringify(await store.sql.prepare('SELECT id, name, commission_bps AS commissionBps, active FROM attendants').all(), null, 2));
+  } else if (command === 'activate-net-commission') {
+    console.log(JSON.stringify(await activateCommissionPolicy(store.sql, { id: 'cli', name: 'Administração via terminal' })));
   } else if (command === 'set-costs') {
     (await store.setCosts(flag('attendant'), flag('date'), cost(flag('ads', '0')), cost(flag('withdrawal-fee', '0'))));
     console.log('Custos diários atualizados.');
@@ -81,6 +84,6 @@ try {
   } else if (command === 'revoke-attendant') {
     await store.setAttendantActive(flag('id'), { active: false }, { id: 'cli', name: 'Administração via terminal' });
     console.log('Acesso do atendente revogado; histórico preservado.');
-  } else throw new Error('Comandos: create-attendant, list-attendants, set-costs, set-checkout, mark-payout, revoke-attendant, backup, restore-backup. Consulte o README.');
+  } else throw new Error('Comandos: create-attendant, list-attendants, set-costs, set-checkout, activate-net-commission, mark-payout, revoke-attendant, backup, restore-backup. Consulte o README.');
 } catch (error) { console.error((error as Error).message); process.exitCode = 1; }
 finally { store.close(); }

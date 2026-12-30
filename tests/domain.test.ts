@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { amountToCents, attendantSaleFee, businessToday, calculateFinance, checkoutFee, checkoutRateLabel, demoCheckouts, detectPixType, inPeriod, percentageToBps, payoutExpectedNet, payoutNet, renderSaleAlert, saleEarnings, splitGatewayFee, validateAvatar, validatePayoutAmount, validateProfile, validDate } from '../src/domain.ts';
+import { amountToCents, attendantSaleFee, businessToday, calculateFinance, checkoutFee, checkoutRateLabel, dailyCommission, demoCheckouts, detectPixType, inPeriod, percentageToBps, payoutExpectedNet, payoutNet, renderSaleAlert, saleEarnings, splitGatewayFee, validateAvatar, validatePayoutAmount, validateProfile, validDate } from '../src/domain.ts';
 import type { Sale } from '../src/domain.ts';
 
 const sale = (amountCents: number, date = '2026-10-21', feeCents = 0): Sale => ({ id: 'sale', date, time: '12:00', checkoutId: 'main', checkoutName: 'Principal', amountCents, feeCents, commissionBps: 1000, note: '', receiptId: 'receipt', createdAt: '2026-10-21T12:00:00Z', status: 'approved', reviewNote: '', reviewedAt: null });
@@ -122,6 +122,18 @@ test('repasse pendente prevê o valor integral e pagamentos antigos preservam a 
   assert.throws(() => validatePayoutAmount(3302, 3301), /saldo/);
   assert.doesNotThrow(() => validatePayoutAmount(251, 3301));
   assert.equal(payoutNet({ amountCents: 2000 }), 2000);
+});
+
+test('ADS do mesmo dia é rateado pelo líquido quando há fórmulas e percentuais diferentes', () => {
+  const terms = [
+    { amountCents: 10000, feeCents: 2000, attendantFeeCents: 1000, commissionBps: 5000, commissionMode: 'gross-share-less-fees', commissionAfterAds: 0 },
+    { amountCents: 15000, feeCents: 3000, commissionBps: 6000, commissionMode: 'net-share', commissionAfterAds: 1 },
+    { amountCents: 5000, feeCents: 2000, commissionBps: 2500, commissionMode: 'net-share', commissionAfterAds: 1 },
+  ] as const;
+  const expected = { commission: 11950, adsDebit: 1595 };
+  assert.deepEqual(dailyCommission([...terms], 2300, 'attendant'), expected);
+  assert.deepEqual(dailyCommission([...terms].reverse(), 2300, 'attendant'), expected);
+  assert.equal(expected.commission - expected.adsDebit, 10355);
 });
 
 test('taxa de saque entra na data do pagamento em São Paulo, em vez da solicitação', () => {

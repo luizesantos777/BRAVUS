@@ -522,6 +522,7 @@ test('token individual: vendas, comprovante, PIX, ranking e repasses', async ({ 
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   await page.goto(`/#/atendente/${token}`);
   await expect(page.getByRole('heading', { name: 'LANÇAMENTO DE VENDAS MANUAIS' })).toBeVisible();
+  await expect(page.locator('.manual-pix-card')).toHaveCount(0);
   await expect(page.getByText('Você está na demonstração.')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Salvar e Enviar Vendas' })).toBeEnabled();
   await page.getByLabel('Valor bruto venda 1', { exact: true }).fill('47,00');

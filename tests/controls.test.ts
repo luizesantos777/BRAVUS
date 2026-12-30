@@ -13,6 +13,7 @@ import { createPortalServer } from '../server/http.ts';
 import { BackupService, createArchive, privateBlob, privateFolder, restoreArchive, verifyArchive } from '../server/backups.ts';
 import type { BackupStorage } from '../server/backups.ts';
 import { readAudit, readFinancialReport } from '../server/admin-controls.ts';
+import { activateCommissionPolicy } from '../server/commission-policy.ts';
 import { financialCsv, financialReport } from '../src/admin-domain.ts';
 import type { FinancialReport } from '../src/admin-domain.ts';
 import { businessToday, saleEarnings } from '../src/domain.ts';
@@ -152,6 +153,62 @@ for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: comissão i
     assert.equal((await store.profile({ id })).partnerFeeRules?.at(-1)?.commissionAfterFees, true);
     assert.deepEqual((await store.profile({ id })).partnerFeeRules?.at(-1)?.sharedAds, sharedAds);
     assert.equal((await store.sales({ id })).find(item => item.id === manual.id)?.feeCents, 8216);
+  } finally {
+    store.close();
+  }
+});
+
+for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: regra geral usa comissão e taxa da conta, preservando vendas anteriores e a margem da equipe`, async t => {
+  const date = '2026-12-30', previousDate = '2026-12-29';
+  const cutover = date + 'T14:00:00.000Z', later = date + 'T15:00:00.000Z';
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(previousDate + 'T14:00:00.000Z') });
+  const store = await (driver === 'sqlite' ? PortalStore.open(':memory:') : PortalStore.open(libsqlDatabase(createClient({ url: 'file::memory:', intMode: 'number' }))));
+  try {
+    const attendant = await store.createAttendant('Atendente com tarifa própria', 6000);
+    const partner = await store.createPartner('Parceiro de teste');
+    const partnerAuth = { id: partner.id };
+    const { member } = await store.createPartnerTeamMember(partnerAuth, { name: 'Atendente do parceiro', fee: '24', commission: '40' }, 'fixture-net-commission-team');
+    await store.adminSetRate(attendant.id, { fee: '18', fixedFee: '2,50' }, actor);
+    const lateApproval = {
+      orderId: 'checkout-pre-policy', accountId: attendant.id, amountCents: 10000, provider: 'beehive',
+      date: previousDate, time: '12:00', confirmedAt: date + 'T13:59:59.000Z', receipt,
+    };
+    t.mock.timers.setTime(Date.parse(cutover));
+    assert.deepEqual(await activateCommissionPolicy(store.sql, actor), { activated: true, effectiveAt: cutover });
+    t.mock.timers.setTime(Date.parse(later));
+    assert.deepEqual(await activateCommissionPolicy(store.sql, actor), { activated: false, effectiveAt: cutover });
+    const before = await store.recordCheckoutSale(lateApproval);
+    const now = await store.recordCheckoutSale({ ...lateApproval, orderId: 'checkout-after-policy', date, confirmedAt: date + 'T14:05:00Z' });
+    assert.deepEqual(await store.recordCheckoutSale(lateApproval), { ...before, duplicate: true });
+    await store.setCosts(attendant.id, date, 1000, 0, actor);
+    const attendantSales = await store.sales({ id: attendant.id });
+    const snapshots = [before, now].map(item => attendantSales.find(sale => sale.id === item.saleId)!);
+    assert.deepEqual(snapshots.map(({ feeCents, commissionBps, commissionAfterAds }) => [feeCents, commissionBps, commissionAfterAds]), [[2050, 6000, 0], [2050, 6000, 1]]);
+    const old = await readFinancialReport(store, previousDate, previousDate, attendant.id);
+    assert.equal(old.totals.netCommissionCents, 4975);
+    const current = await readFinancialReport(store, date, date, attendant.id);
+    assert.equal(current.totals.netCommissionCents, 4170);
+    assert.equal(current.totals.adsDebitedCents, 600);
+    const finance = (await store.portal({ id: attendant.id }, 'all')).finance;
+    assert.equal(finance.availableCents, 9145);
+
+    await store.recordSales({ id: member.id }, { date, sales: [{ amount: '100', checkoutId: 'main', time: '11:15', note: '', receipt }] }, 'fixture-new-team-settlement');
+    const teamSale = (await store.sales({ id: member.id }))[0];
+    assert.equal(teamSale.commissionAfterAds, 1);
+    await store.reviewSale(teamSale.id, { status: 'approved', note: '' }, actor);
+    await store.setCosts(member.id, date, 1000, 0, actor);
+    const team = await store.partnerAdminReport(partnerAuth, date, date, member.id);
+    const admin = await readFinancialReport(store, date, date, member.id);
+    assert.equal(team.totals.netCommissionCents, admin.totals.netCommissionCents);
+    assert.equal(team.totals.netCommissionCents, Math.round((10000 - teamSale.feeCents - 1000) * 0.4));
+    assert.equal((await store.portal(partnerAuth, 'all')).finance.teamMarginCents, 1200);
+
+    const noSalesDate = '2026-12-31';
+    t.mock.timers.setTime(Date.parse(noSalesDate + 'T15:00:00.000Z'));
+    await store.setCosts(attendant.id, noSalesDate, 500, 0, actor);
+    await store.adminSetRate(attendant.id, { commission: '50' }, actor);
+    const noSales = await readFinancialReport(store, noSalesDate, noSalesDate, attendant.id);
+    assert.equal(noSales.totals.netCommissionCents, -300);
   } finally {
     store.close();
   }

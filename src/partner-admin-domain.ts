@@ -21,6 +21,7 @@ const reportAmounts = [
   ['adjustmentsCents', 'Ajustes financeiros'],
   ['netCommissionCents', 'Valor gerado para repasse'],
   ['paidPayoutNetCents', 'PIX pagos'],
+  ['adsDebitedCents', 'Parte do atendente no ADS'],
 ] as const;
 type PartnerReportTotals = Pick<FinancialTotals, typeof reportAmounts[number][0] | 'count'>;
 export interface PartnerAdminReport {
@@ -39,6 +40,7 @@ export function partnerAdminReport(report: FinancialReport): PartnerAdminReport 
     adjustmentsCents: values.adjustmentsCents,
     netCommissionCents: values.netCommissionCents,
     paidPayoutNetCents: values.paidPayoutNetCents,
+    adsDebitedCents: values.adsDebitedCents,
   });
   return {
     start: report.start, end: report.end, totals: fields(report.totals),

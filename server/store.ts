@@ -14,12 +14,13 @@ import type { PartnerTeamMember, PartnerTeamRegistration } from '../src/domain.t
 import type { AuditAction, AuditValues } from '../src/admin-domain.ts';
 import { validateDateRange } from '../src/admin-domain.ts';
 import { appendAudit, controlsSchema } from './controls-schema.ts';
+import { commissionPolicyStart } from './commission-policy.ts';
 import { exclusiveCheckoutId, isExclusiveCheckout, PARTNER_GATEWAY_SEED } from './partner-checkouts.ts';
 import { applyRequestedPartnerTariff } from './partner-tariff-migration.ts';
 import { isPdfReceipt } from '../src/receipt-types.ts';
 import type { VerifiedCheckoutSale } from './checkout-sales.ts';
 import { checkoutOrigins } from '../src/checkout-link.ts';
-import { commissionShare, saleTariffAmount, teamPercentageMinimum } from '../src/domain.ts';
+import { commissionShare, manualSaleUsesNetCommission, saleTariffAmount, teamPercentageMinimum } from '../src/domain.ts';
 import type { PartnerTeamView, SaleTariff, TeamPercentageTariff } from '../src/domain.ts';
 import { effectiveTeamTariff, readTeamMarginDays, teamMarginSchema, teamSaleMargin, teamSaleMarginAfterRefund, teamTariffFloor } from './team-margins.ts';
 import { readPartnerAdminDashboard, readPartnerAdminReport } from './partner-admin.ts';
@@ -117,6 +118,7 @@ interface RecordedSale {
   receipt: { name: string; mime: string; bytes: Buffer };
   createdAt: string;
   approved?: boolean;
+  commissionPolicyStart?: string | null;
 }
 const approvalNote = 'Pagamento confirmado automaticamente pelo checkout.';
 const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex');
@@ -197,6 +199,7 @@ export class PortalStore {
       await store.sql.exec(controlsSchema);
       const costColumns = new Set((await store.sql.prepare('PRAGMA table_info(costs)').all()).map(column => column.name));
       if (!costColumns.has('partner_ads_cents')) await store.sql.exec('ALTER TABLE costs ADD COLUMN partner_ads_cents INTEGER NOT NULL DEFAULT 0 CHECK(partner_ads_cents BETWEEN 0 AND 100000000)');
+      if (!costColumns.has('ads_commission_bps')) await store.sql.exec('ALTER TABLE costs ADD COLUMN ads_commission_bps INTEGER CHECK(ads_commission_bps BETWEEN 0 AND 10000)');
       const saleColumns = new Set((await store.sql.prepare('PRAGMA table_info(sales)').all()).map(column => column.name));
       if (!saleColumns.has('status')) (await store.sql.exec("ALTER TABLE sales ADD COLUMN status TEXT NOT NULL DEFAULT 'approved' CHECK(status IN ('pending','approved','rejected'))"));
       if (!saleColumns.has('review_note')) (await store.sql.exec("ALTER TABLE sales ADD COLUMN review_note TEXT NOT NULL DEFAULT ''"));
@@ -205,6 +208,7 @@ export class PortalStore {
       if (!saleColumns.has('commission_mode')) (await store.sql.exec("ALTER TABLE sales ADD COLUMN commission_mode TEXT NOT NULL DEFAULT 'net-share' CHECK(commission_mode IN ('net-share','gross-share-less-fees'))"));
       if (!saleColumns.has('attendant_fee_cents')) (await store.sql.exec('ALTER TABLE sales ADD COLUMN attendant_fee_cents INTEGER CHECK(attendant_fee_cents IS NULL OR attendant_fee_cents >= 0 AND attendant_fee_cents <= fee_cents)'));
       if (!saleColumns.has('gateway_cost_cents')) await store.sql.exec('ALTER TABLE sales ADD COLUMN gateway_cost_cents INTEGER CHECK(gateway_cost_cents IS NULL OR gateway_cost_cents >= 0)');
+      if (!saleColumns.has('commission_after_ads')) await store.sql.exec('ALTER TABLE sales ADD COLUMN commission_after_ads INTEGER NOT NULL DEFAULT 0 CHECK(commission_after_ads IN (0, 1))');
       const payoutColumns = new Set((await store.sql.prepare('PRAGMA table_info(payouts)').all()).map(column => column.name));
       if (!payoutColumns.has('withdrawal_fee_cents')) (await store.sql.exec('ALTER TABLE payouts ADD COLUMN withdrawal_fee_cents INTEGER NOT NULL DEFAULT 0 CHECK(withdrawal_fee_cents >= 0 AND withdrawal_fee_cents < amount_cents)'));
       if (!payoutColumns.has('gateway_fee_cents')) {
@@ -456,9 +460,9 @@ export class PortalStore {
     return this.sql.transaction(async db => {
       const rows = await db.prepare(`SELECT id, name, account_kind AS accountKind, COALESCE(checkout_domain_extension,checkout_domain) AS checkoutDomain, COALESCE(gateway_provider_extension,gateway_provider) AS gatewayProvider, partner_fee_rules AS partnerFeeRules, active, pix_type AS pixType, pix_key AS pixKey, pix_owner AS pixOwner, commission_bps AS commissionBps, created_at AS createdAt, active = 0 AND NOT ((${accountHistorySql}) OR ${referralHistorySql}) AS canDelete FROM attendants a ORDER BY created_at DESC`).all();
       // Read all financial records together. Display pagination must never truncate balances.
-      const sales = await db.prepare('SELECT attendant_id AS attendantId, date, status, amount_cents AS amountCents, fee_cents AS feeCents, gateway_cost_cents AS gatewayCostCents, attendant_fee_cents AS attendantFeeCents, commission_bps AS commissionBps, commission_mode AS commissionMode FROM sales').all() as unknown as AdminSale[];
+      const sales = await db.prepare('SELECT attendant_id AS attendantId, date, status, amount_cents AS amountCents, fee_cents AS feeCents, gateway_cost_cents AS gatewayCostCents, attendant_fee_cents AS attendantFeeCents, commission_bps AS commissionBps, commission_mode AS commissionMode, commission_after_ads AS commissionAfterAds FROM sales').all() as unknown as AdminSale[];
       const payouts = await db.prepare(`SELECT p.id, p.attendant_id AS attendantId, a.name AS attendantName, p.amount_cents AS amountCents, p.withdrawal_fee_cents AS withdrawalFeeCents, p.gateway_fee_cents AS gatewayFeeCents, p.status, p.requested_at AS requestedAt, p.paid_at AS paidAt, p.note, p.pix_type AS pixType, p.pix_key AS pixKey, p.pix_owner AS pixOwner FROM payouts p JOIN attendants a ON a.id = p.attendant_id ORDER BY p.requested_at DESC`).all() as unknown as AdminPayout[];
-      const costs = await db.prepare('SELECT c.attendant_id AS attendantId, a.name AS attendantName, c.date, c.ads_cents AS adsCents, c.withdrawal_fee_cents AS withdrawalFeeCents FROM costs c JOIN attendants a ON a.id = c.attendant_id ORDER BY c.date DESC, a.name').all() as unknown as AdminCost[];
+      const costs = await db.prepare('SELECT c.attendant_id AS attendantId, a.name AS attendantName, c.date, c.ads_cents AS adsCents, c.withdrawal_fee_cents AS withdrawalFeeCents, c.ads_commission_bps AS adsCommissionBps FROM costs c JOIN attendants a ON a.id = c.attendant_id ORDER BY c.date DESC, a.name').all() as unknown as AdminCost[];
       const partnerAds = await db.prepare('SELECT attendant_id AS attendantId, date, partner_ads_cents AS adsCents FROM costs WHERE partner_ads_cents > 0').all() as unknown as (PartnerAdsCost & { attendantId: string })[];
       const ownerRules = await db.prepare(`SELECT m.attendant_id, a.partner_fee_rules FROM partner_team_members m
         JOIN attendants a ON a.id = m.partner_id WHERE a.account_kind = 'partner'`).all();
@@ -479,7 +483,7 @@ export class PortalStore {
         const teamRateMinimum = minimumByMember.get(String(row.id));
         return { ...row, ...(historicalTariffCheck ? { historicalTariffCheck } : {}), ...(teamRateMinimum ? { teamRateMinimum } : {}), checkoutDomain: row.checkoutDomain ?? defaultCheckoutDomain(row.accountKind as AccountKind), gatewayProvider: row.gatewayProvider === null || isGatewayProviderId(row.gatewayProvider) ? row.gatewayProvider : null, partnerFeeRules: JSON.parse(String(row.partnerFeeRules)), active: row.active === 1, canDelete: row.canDelete === 1, salesCount: records.length, grossCents: records.reduce((sum, sale) => sum + sale.amountCents, 0), finance, ...(row.accountKind === 'partner' ? { marketing: calculateMarketing(finance, ownPartnerAds.get(String(row.id)) ?? [], 'all', today), business: calculatePartnerBusiness(records, 'all', today) } : {}) };
       }) as unknown as AdminAttendant[];
-      return { attendants, payouts, checkouts: await new PortalStore(db, this.gatewayConfig, this.gatewaySyncView).checkouts(), costs: costs.slice(0, 100), pendingSalesCount: sales.filter(sale => sale.status === 'pending').length, todayAdsCents: costs.filter(cost => cost.date === today).reduce((sum, cost) => sum + cost.adsCents, 0), ...(this.gatewaySyncView ? { gatewaySync: this.gatewaySyncView } : {}), ...(this.gatewayConfig ? { gatewayProviders: this.gatewayConfig.providers.map(({ id, configured, excluded, pausedUntil }) => ({ id, configured, excluded, pausedUntil })) } : {}) };
+      return { attendants, payouts, checkouts: await new PortalStore(db, this.gatewayConfig, this.gatewaySyncView).checkouts(), costs: costs.slice(0, 100), pendingSalesCount: sales.filter(sale => sale.status === 'pending').length, todayAdsCents: costs.filter(cost => cost.date === today).reduce((sum, cost) => sum + cost.adsCents, 0), commissionPolicyEffectiveAt: await commissionPolicyStart(db), ...(this.gatewaySyncView ? { gatewaySync: this.gatewaySyncView } : {}), ...(this.gatewayConfig ? { gatewayProviders: this.gatewayConfig.providers.map(({ id, configured, excluded, pausedUntil }) => ({ id, configured, excluded, pausedUntil })) } : {}) };
     }, 'read');
   }
   async adminSales(status = 'pending', attendantId = '', pageValue = '1', team?: Authenticated): Promise<AdminSalesPage> {
@@ -496,7 +500,7 @@ export class PortalStore {
       }
       const total = Number((await database.prepare('SELECT COUNT(*) AS count FROM sales s ' + where).get(...args))!.count);
       const gatewayCost = team ? '' : 's.gateway_cost_cents AS gatewayCostCents,';
-      const sales = (await database.prepare(`SELECT s.id, s.attendant_id AS attendantId, a.name AS attendantName, a.account_kind AS accountKind, s.date, s.time, s.checkout_id AS checkoutId, s.checkout_name AS checkoutName, s.amount_cents AS amountCents, s.fee_cents AS feeCents, ${gatewayCost} s.attendant_fee_cents AS attendantFeeCents, s.commission_bps AS commissionBps, s.commission_mode AS commissionMode, s.note, s.receipt_id AS receiptId, s.created_at AS createdAt, s.status, s.review_note AS reviewNote, s.reviewed_at AS reviewedAt,
+      const sales = (await database.prepare(`SELECT s.id, s.attendant_id AS attendantId, a.name AS attendantName, a.account_kind AS accountKind, s.date, s.time, s.checkout_id AS checkoutId, s.checkout_name AS checkoutName, s.amount_cents AS amountCents, s.fee_cents AS feeCents, ${gatewayCost} s.attendant_fee_cents AS attendantFeeCents, s.commission_bps AS commissionBps, s.commission_mode AS commissionMode, s.commission_after_ads AS commissionAfterAds, s.note, s.receipt_id AS receiptId, s.created_at AS createdAt, s.status, s.review_note AS reviewNote, s.reviewed_at AS reviewedAt,
         tariff.team_fee_bps AS teamFeeBps, tariff.team_fixed_fee_cents AS teamFixedFeeCents,
         tariff.base_fee_bps AS teamBaseFeeBps, tariff.base_fixed_fee_cents AS teamBaseFixedFeeCents,
         tariff.margin_cents AS teamMarginCents, tariff.full_tariff AS teamPaysFullTariff,
@@ -644,7 +648,8 @@ export class PortalStore {
   async adminCosts(id: string, date: string): Promise<DailyCost> {
     if (!validDate(date)) invalid('Informe uma data válida.');
     if (!(await this.sql.prepare('SELECT id FROM attendants WHERE id = ?').get(id))) throw new PortalError(404, 'Atendente não encontrado.');
-    return (await this.costs({ id })).find(cost => cost.date === date) ?? { date, adsCents: 0, withdrawalFeeCents: 0 };
+    const cost = await this.sql.prepare('SELECT ads_cents AS adsCents, withdrawal_fee_cents AS withdrawalFeeCents FROM costs WHERE attendant_id = ? AND date = ?').get(id, date);
+    return { date, adsCents: Number(cost?.adsCents ?? 0), withdrawalFeeCents: Number(cost?.withdrawalFeeCents ?? 0) };
   }
   async adminSetRate(id: string, input: unknown, actor = systemActor) {
     const data = this.adminFields(input);
@@ -933,8 +938,8 @@ export class PortalStore {
     const checkouts = await this.checkouts(), exclusive = checkouts.find(checkout => checkout.id === exclusiveCheckoutId(auth.id));
     return exclusive ? [exclusive] : checkouts.filter(checkout => !isExclusiveCheckout(checkout.id) && checkout.id !== PARTNER_CHECKOUT.id);
   }
-  async sales(auth: Authenticated): Promise<Sale[]> { return (await this.sql.prepare(`SELECT id, date, time, checkout_id AS checkoutId, checkout_name AS checkoutName, amount_cents AS amountCents, fee_cents AS feeCents, attendant_fee_cents AS attendantFeeCents, commission_bps AS commissionBps, commission_mode AS commissionMode, note, receipt_id AS receiptId, created_at AS createdAt, status, review_note AS reviewNote, reviewed_at AS reviewedAt, (SELECT e.created_at FROM audit_events e WHERE e.target_id = s.id AND e.action = 'sale.cancelled' LIMIT 1) AS cancelledAt FROM sales s WHERE attendant_id = ? ORDER BY date DESC, time DESC, created_at DESC`).all(auth.id)) as unknown as Sale[]; }
-  async costs(auth: Authenticated): Promise<DailyCost[]> { return (await this.sql.prepare('SELECT date, ads_cents AS adsCents, withdrawal_fee_cents AS withdrawalFeeCents FROM costs WHERE attendant_id = ?').all(auth.id)) as unknown as DailyCost[]; }
+  async sales(auth: Authenticated): Promise<Sale[]> { return (await this.sql.prepare(`SELECT id, date, time, checkout_id AS checkoutId, checkout_name AS checkoutName, amount_cents AS amountCents, fee_cents AS feeCents, attendant_fee_cents AS attendantFeeCents, commission_bps AS commissionBps, commission_mode AS commissionMode, commission_after_ads AS commissionAfterAds, note, receipt_id AS receiptId, created_at AS createdAt, status, review_note AS reviewNote, reviewed_at AS reviewedAt, (SELECT e.created_at FROM audit_events e WHERE e.target_id = s.id AND e.action = 'sale.cancelled' LIMIT 1) AS cancelledAt FROM sales s WHERE attendant_id = ? ORDER BY date DESC, time DESC, created_at DESC`).all(auth.id)) as unknown as Sale[]; }
+  async costs(auth: Authenticated): Promise<DailyCost[]> { return (await this.sql.prepare('SELECT date, ads_cents AS adsCents, withdrawal_fee_cents AS withdrawalFeeCents, ads_commission_bps AS adsCommissionBps FROM costs WHERE attendant_id = ?').all(auth.id)) as unknown as DailyCost[]; }
   async payouts(auth: Authenticated): Promise<Payout[]> { return (await this.sql.prepare('SELECT id, amount_cents AS amountCents, withdrawal_fee_cents AS withdrawalFeeCents, gateway_fee_cents AS gatewayFeeCents, status, requested_at AS requestedAt, paid_at AS paidAt, note FROM payouts WHERE attendant_id = ? ORDER BY requested_at DESC').all(auth.id)) as unknown as Payout[]; }
   async portal(auth: Authenticated, period: Period = 'today'): Promise<Portal> {
     const profile = (await this.profile(auth)), sales = (await this.sales(auth)), costs = (await this.costs(auth)), payouts = (await this.payouts(auth)), today = businessToday();
@@ -943,7 +948,8 @@ export class PortalStore {
     const checkouts = accountCheckouts(await this.checkoutsFor(auth), profile.accountKind, profile.partnerFeeRules, today), finance = calculateFinance(sales, costs, payouts, period, today, profile.accountKind, teamMargins, sharedAds);
     const partner = profile.accountKind === 'partner' || checkouts.some(checkout => checkout.id === exclusiveCheckoutId(auth.id));
     const ownAds = partner ? (await this.sql.prepare('SELECT date, partner_ads_cents AS adsCents FROM costs WHERE attendant_id = ? AND partner_ads_cents > 0').all(auth.id)).map(row => ({ date: String(row.date), adsCents: Number(row.adsCents) })) : [];
-    return { profile, checkouts, sales: sales.filter(sale => inPeriod(sale.date, period, today)).slice(0, 100), payouts, finance, ...(partner ? { marketing: calculateMarketing(finance, ownAds, period, today) } : {}), today };
+    const commissionPolicyEffectiveAt = profile.accountKind === 'attendant' ? await commissionPolicyStart(this.sql) : null;
+    return { profile, checkouts, sales: sales.filter(sale => inPeriod(sale.date, period, today)).slice(0, 100), payouts, finance, ...(partner ? { marketing: calculateMarketing(finance, ownAds, period, today) } : {}), today, commissionPolicyEffectiveAt };
   }
   private async requirePartner(auth: Authenticated): Promise<Profile> {
     const profile = await this.profile(auth);
@@ -1018,15 +1024,20 @@ export class PortalStore {
       marginCents = teamSaleMargin(amountCents, base, teamTariff);
       attendantFeeCents = percentage ? feeCents : allocatedSaleFee(feeCents - marginCents, profile.accountKind) + marginCents;
     }
-    const commissionAfterFees = profile.accountKind === 'attendant' && !owner
+    const policyStart = sale.commissionPolicyStart;
+    // Manual and older checkout records only carry the sale's civil time in Brasília.
+    const commissionAfterAds = profile.accountKind === 'attendant' && policyStart != null && createdAt >= policyStart
+      && (confirmedAt ? confirmedAt >= policyStart : manualSaleUsesNetCommission(policyStart, date, time));
+    const individualNetCommission = profile.accountKind === 'attendant' && !owner
       && partnerTariffAt(profile.partnerFeeRules, confirmationDate, confirmedAt ?? createdAt).commissionAfterFees;
+    const commissionAfterFees = commissionAfterAds || individualNetCommission;
     const commissionMode = commissionAfterFees ? 'net-share' : 'gross-share-less-fees';
     if (commissionAfterFees) {
       attendantFeeCents = commissionShare(amountCents, profile.commissionBps) - commissionShare(amountCents - feeCents, profile.commissionBps);
     }
     const receiptId = randomUUID(), id = randomUUID();
     await this.sql.prepare('INSERT INTO receipts VALUES (?, ?, ?, ?, ?)').run(receiptId, profile.id, receipt.name, receipt.mime, receipt.bytes);
-    await this.sql.prepare('INSERT INTO sales (id, attendant_id, batch_id, date, time, checkout_id, checkout_name, amount_cents, fee_cents, commission_bps, goal_cents, note, receipt_id, created_at, status, review_note, reviewed_at, commission_mode, attendant_fee_cents, gateway_cost_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(id, profile.id, batchId, date, time, checkout.id, checkout.name, amountCents, feeCents, profile.commissionBps, 0, note, receiptId, createdAt, approved ? 'approved' : 'pending', approved ? approvalNote : '', approved ? createdAt : null, commissionMode, attendantFeeCents, profile.accountKind === 'partner' ? sale.gatewayCostCents ?? partnerGatewayCost(amountCents, this.gatewayConfig?.active.cost) : null);
+    await this.sql.prepare('INSERT INTO sales (id, attendant_id, batch_id, date, time, checkout_id, checkout_name, amount_cents, fee_cents, commission_bps, goal_cents, note, receipt_id, created_at, status, review_note, reviewed_at, commission_mode, attendant_fee_cents, gateway_cost_cents, commission_after_ads) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(id, profile.id, batchId, date, time, checkout.id, checkout.name, amountCents, feeCents, profile.commissionBps, 0, note, receiptId, createdAt, approved ? 'approved' : 'pending', approved ? approvalNote : '', approved ? createdAt : null, commissionMode, attendantFeeCents, profile.accountKind === 'partner' ? sale.gatewayCostCents ?? partnerGatewayCost(amountCents, this.gatewayConfig?.active.cost) : null, Number(commissionAfterAds));
     if (owner && base && teamTariff) await this.sql.prepare(`INSERT INTO partner_team_sales
       (sale_id, partner_id, base_fee_bps, base_fixed_fee_cents, team_fee_bps, team_fixed_fee_cents, margin_cents, full_tariff)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, owner.id, base.feeBps, base.fixedFeeCents, teamTariff.feeBps, teamTariff.fixedFeeCents, marginCents, percentage ? 1 : 0);
@@ -1082,7 +1093,8 @@ export class PortalStore {
       const receipt = store.receiptInput(sale.receipt);
       const batchId = randomUUID(), createdAt = new Date().toISOString();
       await store.sql.prepare('INSERT INTO batches VALUES (?, ?, ?, ?)').run(batchId, profile.id, requestKey, payloadHash);
-      const recorded = await store.insertRecordedSale({ profile, batchId, date: sale.date, time: sale.time, checkout, amountCents: sale.amountCents, feeCents, note: `Pagamento do checkout ${sale.orderId}.`, receipt, createdAt, approved: true, provider: sale.provider, confirmedAt: sale.confirmedAt, gatewayCostCents: sale.gatewayCostCents ?? partnerGatewayCost(sale.amountCents, store.gatewayConfig?.providers.find(p => p.id === (sale.provider === 'beehive_card' ? 'beehive' : sale.provider))?.cost) });
+      const policyStart = profile.accountKind === 'attendant' ? await commissionPolicyStart(store.sql) : null;
+      const recorded = await store.insertRecordedSale({ profile, batchId, date: sale.date, time: sale.time, checkout, amountCents: sale.amountCents, feeCents, note: `Pagamento do checkout ${sale.orderId}.`, receipt, createdAt, approved: true, provider: sale.provider, confirmedAt: sale.confirmedAt, commissionPolicyStart: policyStart, gatewayCostCents: sale.gatewayCostCents ?? partnerGatewayCost(sale.amountCents, store.gatewayConfig?.providers.find(p => p.id === (sale.provider === 'beehive_card' ? 'beehive' : sale.provider))?.cost) });
       const saleId = recorded.id;
       const actor = { id: 'checkout-sites', name: 'Checkout Lucro Certo Pay' };
       await store.audit(actor, 'sales.submitted', batchId, profile.name, null, { count: 1, amountCents: sale.amountCents, date: sale.date });
@@ -1122,6 +1134,7 @@ export class PortalStore {
     }
       // Read the dated settlement rule under the same lock as the recorded sale.
       const settlementProfile = await store.profile(auth);
+      const policyStart = settlementProfile.accountKind === 'attendant' ? await commissionPolicyStart(store.sql) : null;
       const reprice = settlementProfile.accountKind === 'partner' || partnerTariffAt(settlementProfile.partnerFeeRules, batch.date).commissionAfterFees;
       const settlementCheckouts = reprice
         ? accountCheckouts(await store.checkoutsFor(auth), settlementProfile.accountKind, settlementProfile.partnerFeeRules, batch.date)
@@ -1137,7 +1150,7 @@ export class PortalStore {
         if (settlementCheckouts) {
           try { feeCents = checkoutFee(row.amountCents, checkout); } catch (error) { return invalid((error as Error).message); }
         }
-        await store.insertRecordedSale({ ...row, profile: settlementProfile, batchId, date: batch.date, checkout, feeCents, createdAt });
+        await store.insertRecordedSale({ ...row, profile: settlementProfile, batchId, date: batch.date, checkout, feeCents, createdAt, commissionPolicyStart: policyStart });
       }
     await store.audit({ id: auth.id, name: profile.name }, 'sales.submitted', batchId, profile.name, null, { count: normalized.length, amountCents: normalized.reduce((sum, row) => sum + row.amountCents, 0), date: batch.date });
     return { duplicate: false, count: normalized.length };
@@ -1175,10 +1188,14 @@ export class PortalStore {
   async setCosts(attendantId: string, date: string, adsCents: number, withdrawalFeeCents: number, actor = systemActor) {
     if (!validDate(date) || ![adsCents, withdrawalFeeCents].every(value => Number.isSafeInteger(value) && value >= 0 && value <= 100000000)) invalid('Custos ou data inválidos.');
     return this.withTransaction(async store => {
-    const attendant = await store.sql.prepare('SELECT name FROM attendants WHERE id = ?').get(attendantId);
+    const attendant = await store.sql.prepare('SELECT name, account_kind, commission_bps FROM attendants WHERE id = ?').get(attendantId);
     if (!attendant) throw new PortalError(404, 'Atendente não encontrado.');
     const before = await store.adminCosts(attendantId, date);
-    (await store.sql.prepare('INSERT INTO costs (attendant_id, date, ads_cents, withdrawal_fee_cents) VALUES (?, ?, ?, ?) ON CONFLICT(attendant_id,date) DO UPDATE SET ads_cents=excluded.ads_cents, withdrawal_fee_cents=excluded.withdrawal_fee_cents').run(attendantId, date, adsCents, withdrawalFeeCents));
+    const policyStart = attendant.account_kind === 'attendant' ? await commissionPolicyStart(store.sql) : null;
+    const adsCommissionBps = policyStart && date >= businessToday(new Date(policyStart)) ? Number(attendant.commission_bps) : null;
+    await store.sql.prepare(`INSERT INTO costs (attendant_id, date, ads_cents, withdrawal_fee_cents, ads_commission_bps) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(attendant_id,date) DO UPDATE SET ads_cents=excluded.ads_cents, withdrawal_fee_cents=excluded.withdrawal_fee_cents,
+      ads_commission_bps=CASE WHEN costs.ads_cents=0 THEN COALESCE(costs.ads_commission_bps,excluded.ads_commission_bps) ELSE costs.ads_commission_bps END`).run(attendantId, date, adsCents, withdrawalFeeCents, adsCommissionBps);
     await store.audit(actor, 'costs.updated', attendantId, String(attendant.name), { date, adsCents: before.adsCents, withdrawalFeeCents: before.withdrawalFeeCents }, { date, adsCents, withdrawalFeeCents });
     });
   }

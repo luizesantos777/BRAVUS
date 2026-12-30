@@ -55,7 +55,7 @@ test('parceiro usa um único gateway de 12% + R$ 2 sem expor taxas, recupera ras
   await expect(page.locator('.brand-intro-content p')).toHaveText('Seu próximo resultado começa aqui. Acompanhe vendas, saldo e repasses.');
   await expect(publicCheckout.getByRole('link', { name: 'Abrir checkout' })).toBeVisible();
   await expect(publicCheckout).toContainText('3.000,00'); await expect(publicCheckout).not.toContainText(/1\.000,00|%/);
-  await expect(select.locator('option:not([disabled])')).toHaveCount(3); await expect(page.locator('.manual-pix-card')).toBeVisible();
+  await expect(select.locator('option:not([disabled])')).toHaveCount(3); await expect(page.locator('.manual-pix-card')).toHaveCount(0);
   await page.goto('/#/admin');
   await page.getByLabel('Chave administrativa').fill('fixture_browser_admin_012345678901234567890123456789');
   await page.getByRole('button', { name: 'Entrar na administração', exact: true }).click();

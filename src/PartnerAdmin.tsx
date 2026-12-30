@@ -81,10 +81,10 @@ function TeamReport({ client, attendants }: { client: PortalClient; attendants: 
     {report && <>
       <p className="section-description">De {dateLabel(report.start)} a {dateLabel(report.end)} · {report.totals.count} vendas aprovadas · {money(report.totals.grossCents)} de faturamento</p>
       {report.attendants.length ? <div className="table-scroll"><table>
-        <thead><tr><th>Atendente</th><th>Vendas</th><th>Faturamento</th><th>Comissão após taxas</th><th>ADS</th><th>Ajustes</th><th>Gerado para repasse</th><th>PIX pagos</th></tr></thead>
+        <thead><tr><th>Atendente</th><th>Vendas</th><th>Faturamento</th><th>Comissão após taxas</th><th>ADS</th><th>Parte do atendente no ADS</th><th>Ajustes</th><th>Gerado para repasse</th><th>PIX pagos</th></tr></thead>
         <tbody>{report.attendants.map(item => <tr key={item.attendantId}>
           <td>{item.attendantName}</td><td>{item.count}</td><td>{money(item.grossCents)}</td><td>{money(item.commissionCents)}</td>
-          <td>{money(item.adsCents)}</td><td>{money(item.adjustmentsCents)}</td><td>{money(item.netCommissionCents)}</td><td>{money(item.paidPayoutNetCents)}</td>
+          <td>{money(item.adsCents)}</td><td>{money(item.adsDebitedCents)}</td><td>{money(item.adjustmentsCents)}</td><td>{money(item.netCommissionCents)}</td><td>{money(item.paidPayoutNetCents)}</td>
         </tr>)}</tbody>
       </table></div> : <p className="section-description">Nenhum registro no período.</p>}
       <button type="button" className="button secondary" onClick={() => exportReport(report)}><Download size={14} />Exportar CSV</button>

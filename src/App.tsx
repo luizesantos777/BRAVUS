@@ -2,7 +2,7 @@ import Ranking from './Ranking.tsx';
 import { useEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, FormEvent, ReactNode } from 'react';
 import { AlertCircle, ArrowRight, CalendarDays, Camera, Check, CheckCircle2, ChevronDown, ClipboardPaste, Copy, DollarSign, ExternalLink, FileImage, FileText, History, Info, KeyRound, LoaderCircle, Megaphone, Plus, RefreshCw, Save, ShieldCheck, ShoppingCart, Trash2, Trophy, UserRound, Users, Wallet, X } from 'lucide-react';
-import { amountToCents, businessToday, checkoutFee, dateLabel, demoInitial, demoPortal, DEFAULT_SALE_ALERT, money, payoutNet, saleEarnings, allocatedSaleFee, accountCheckouts, renderSaleAlert, periodLabels, pixLabels, saleStatusLabel } from './domain.ts';
+import { amountToCents, businessToday, checkoutFee, dateLabel, demoInitial, demoPortal, DEFAULT_SALE_ALERT, money, payoutNet, saleEarnings, allocatedSaleFee, accountCheckouts, renderSaleAlert, periodLabels, pixLabels, saleStatusLabel, manualSaleUsesNetCommission, partnerTariffAt } from './domain.ts';
 import type { AccountKind, Checkout, Period, Portal } from './domain.ts';
 import { ApiError, currentToken, PortalClient, readReceipt } from './client.ts';
 import { Brand, BrandIntro } from './Brand.tsx';
@@ -29,7 +29,6 @@ const tabs = [{ id: 'sales', label: 'Vendas', icon: History }, { id: 'marketing'
 // permission: the test build must explicitly opt in, so an accidental e2e
 // preview/deploy cannot expose this workflow to attendants or partners.
 const MANUAL_SALES_ENABLED = import.meta.env.MODE === 'e2e' && import.meta.env.VITE_MANUAL_SALES_TEST_MODE === 'true';
-const MANUAL_PIX_KEY = 'd026e4d9-0a17-4ecf-b2fe-61e0ff386e6f';
 function initialTab(): Tab {
   const value = new URLSearchParams(window.location.search).get('aba');
   return value === 'perfil' ? 'profile' : value === 'ranking' ? 'ranking' : value === 'equipe' ? 'team' : 'sales';
@@ -49,26 +48,13 @@ function CheckoutCard({ notify, checkout, url }: { notify: (notice: Notice) => v
   }
   return <section className="checkout-card" aria-labelledby="checkout-title"><div className="checkout-heading"><ShoppingCart size={17} /><div><h3 id="checkout-title">Checkout Lucro Certo Pay</h3><p>{url === GENERAL_CHECKOUT_URL ? 'Copie o link para enviar ao cliente ou abra o checkout.' : 'Envie este link ao cliente. Quando a gateway confirma o pagamento, a venda é aprovada no portal.'}</p>{checkout?.maxAmountCents != null && <small className="checkout-limit">Até {money(checkout.maxAmountCents)} por venda</small>}</div></div><div className="checkout-controls"><label className="sr-only" htmlFor="checkout-link">Link do checkout Lucro Certo Pay</label><input ref={input} id="checkout-link" readOnly value={url} spellCheck={false} onFocus={event => event.currentTarget.select()} /><a className="button primary" href={url} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} />Abrir checkout</a><button type="button" className="button secondary" onClick={() => void copy()}><Copy size={14} />Copiar link</button></div></section>;
 }
-function ManualPixCard({ notify, checkout }: { notify: (notice: Notice) => void; checkout?: Checkout }) {
-  const input = useRef<HTMLInputElement>(null);
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(MANUAL_PIX_KEY);
-      notify({ text: 'Chave PIX manual copiada!' });
-    } catch {
-      input.current?.focus(); input.current?.select();
-      notify({ text: 'A chave PIX foi selecionada. Use a opção Copiar do seu aparelho.' });
-    }
-  }
-  return <section className="manual-pix-card" aria-labelledby="manual-pix-title"><div className="manual-pix-heading"><KeyRound size={17} /><div><h3 id="manual-pix-title">PIX manual · Recebimento de vendas</h3><p>Use esta chave nos pagamentos das vendas por PIX manual.</p>{checkout && <small className="manual-pix-limit">A partir de {money(checkout.minAmountCents)} por venda</small>}</div></div><div className="manual-pix-copy"><label className="sr-only" htmlFor="manual-pix-key">Chave PIX manual para receber vendas</label><input ref={input} id="manual-pix-key" type="text" value={MANUAL_PIX_KEY} readOnly spellCheck={false} onFocus={event => event.currentTarget.select()} /><button type="button" className="button primary" onClick={() => void copy()}><Copy size={14} />Copiar chave PIX</button></div></section>;
-}
-function SaleValuePreview({ row, checkout, index, commissionBps, accountKind }: { row: SaleRow; checkout?: Checkout; index: number; commissionBps: number; accountKind?: AccountKind }) {
+function SaleValuePreview({ row, checkout, index, commissionBps, accountKind, afterFees }: { row: SaleRow; checkout?: Checkout; index: number; commissionBps: number; accountKind?: AccountKind; afterFees: boolean }) {
   if (!checkout) return null;
   let net: number | null = null, error = '';
   if (row.amount.trim()) {
     try {
       const amountCents = amountToCents(row.amount), feeCents = checkoutFee(amountCents, checkout);
-      net = saleEarnings({ amountCents, feeCents, attendantFeeCents: allocatedSaleFee(feeCents, accountKind), commissionBps: accountKind === 'partner' ? 10000 : commissionBps, commissionMode: 'gross-share-less-fees' });
+      net = saleEarnings({ amountCents, feeCents, attendantFeeCents: allocatedSaleFee(feeCents, accountKind), commissionBps: accountKind === 'partner' ? 10000 : commissionBps, commissionMode: afterFees ? 'net-share' : 'gross-share-less-fees' });
     } catch (cause) { error = (cause as Error).message; }
   }
   return <div className="sale-fee-preview" aria-label={`Resumo da venda ${index + 1}`}><span>{accountKind === 'partner' ? 'Valor líquido da venda' : checkout.name}</span>{net !== null && <span>Seu valor: <strong>{money(net)}</strong><i />Antes de ADS</span>}{error && <span className="fee-validation">{error}</span>}</div>;
@@ -192,7 +178,6 @@ function SalesForm({ client, portal, disabled, refresh, notify, preview }: { cli
     <div className={`draft-status ${draft.failed ? 'draft-error' : ''}`}><p aria-live="polite">{draft.message}</p><button type="button" className="button secondary" disabled={!draft.ready || !draft.dirty || draft.clearing || busy || pending || preparing.size > 0} onClick={() => void draft.clear().then(cleared => { if (cleared) setError(''); })}><Trash2 size={14} />Descartar rascunho</button></div>
     {pending && <p className="draft-pending" aria-live="polite">Envio aguardando confirmação. Toque em Confirmar envio para concluir sem duplicar as vendas.</p>}
     {(client.isDemo || portal.profile.id !== 'demo') && <CheckoutCard notify={notify} checkout={portal.checkouts.find(checkout => checkout.id === 'main') ?? onlyCheckout} url={checkoutUrl} />}
-    {(client.isDemo || portal.profile.id !== 'demo') && portal.checkouts.some(checkout => checkout.id === 'pix') && <ManualPixCard notify={notify} checkout={portal.checkouts.find(checkout => checkout.id === 'pix')} />}
     <form onSubmit={submit}><fieldset disabled={busy || disabled || !draft.ready || draft.clearing}><fieldset disabled={pending}>
       <label className="field-label date-label" htmlFor="sale-date">Data da Venda <span aria-hidden="true">*</span></label><input className="date-input" type="date" id="sale-date" value={date} max={businessToday()} required onChange={event => setDate(event.target.value)} />
       <p className="field-label sales-count">Vendas a Lançar ({rows.length})</p>
@@ -212,7 +197,7 @@ function SalesForm({ client, portal, disabled, refresh, notify, preview }: { cli
             <div className="receipt-paste-copy"><span>{preparing.has(row.id) ? 'Preparando comprovante...' : 'Cole a imagem do comprovante'}</span><div className="receipt-paste-editor" role="textbox" aria-label={`Área para colar comprovante venda ${index + 1}`} aria-disabled={pasteLocked} contentEditable={!pasteLocked} suppressContentEditableWarning tabIndex={pasteLocked ? -1 : 0} inputMode="none" data-receipt-paste-zone="true" data-placeholder="Clique aqui e use Ctrl+V ou ⌘V" onInput={event => { event.currentTarget.textContent = ''; }} /><small>Ou use o botão Colar imagem. Também funciona nos campos desta venda.</small></div>
             <button className="button secondary receipt-paste-button" type="button" aria-label={`Colar comprovante venda ${index + 1}`} disabled={preparing.has(row.id)} onClick={() => void attach(row.id, readClipboardImage)}>Colar imagem</button>
           </div>
-          <SaleValuePreview row={row} checkout={partner ? onlyCheckout : portal.checkouts.find(checkout => checkout.id === row.checkoutId)} index={index} commissionBps={portal.profile.commissionBps} accountKind={portal.profile.accountKind} />
+          <SaleValuePreview row={row} checkout={partner ? onlyCheckout : datedCheckouts.find(checkout => checkout.id === row.checkoutId)} index={index} commissionBps={portal.profile.commissionBps} accountKind={portal.profile.accountKind} afterFees={!partner && (manualSaleUsesNetCommission(portal.commissionPolicyEffectiveAt, date, row.time) || !!partnerTariffAt(portal.profile.partnerFeeRules, date).commissionAfterFees)} />
           {attachmentErrors[row.id] && <div role="alert" className="form-error attachment-error"><AlertCircle size={14} />{attachmentErrors[row.id]}</div>}
           {row.receipt && <div className="attachment-detail">{row.receipt.mime === 'application/pdf' ? <FileText size={12} /> : <FileImage size={12} />}<button type="button" onClick={() => preview(receiptViewFromInput(row.receipt!))}>{row.receipt.name}</button><button className="remove-attachment" type="button" aria-label={`${row.receipt.mime === 'application/pdf' ? 'Remover PDF' : 'Remover print'} venda ${index + 1}`} onClick={() => update(row.id, { receipt: null })}><X size={12} /></button></div>}
         </div>

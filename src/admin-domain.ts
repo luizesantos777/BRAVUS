@@ -1,9 +1,10 @@
 import { reportingGatewayCost } from './partner-business.ts';
-import { businessToday, calculateMarketingSummary, dailyCommission, partnerTariffAt, payoutNet, saleEarnings, validDate } from './domain.ts';
+import { businessToday, calculateMarketingSummary, dailyCommission, partnerTariffAt, payoutNet, validDate } from './domain.ts';
 import type { AdminAttendant, AdminCost, AdminPayout, AdminSale, AccountKind, MarketingSummary, PartnerAdsCost } from './domain.ts';
 import type { ReferralPayoutState, ReferralPayoutView } from './referral-domain.ts';
 
 export const auditActions = {
+  'attendant.commission_policy_activated': 'Comissão após taxas e ADS ativada',
   'gateway.reconciled': 'Saque confirmado pela Beehive',
   'sale.approved': 'Venda aprovada', 'sale.rejected': 'Venda recusada',
   'sale.cancelled': 'Aprovação da venda cancelada',
@@ -66,11 +67,23 @@ export function financialReport(input: { gatewayWithdrawals?: GatewayTransfer[];
   const rows = new Map<string, FinancialRow>(input.attendants.filter(a => !attendantId || a.id === attendantId).map(a => [a.id, { ...empty(), attendantId: a.id, attendantName: a.name, accountKind: a.accountKind }]));
   const marginsOnSales = new Map<string, number>();
   const marginsByPartner = new Map<string, number>();
+  type Day = { sales: AdminSale[]; ads: number; adsCommissionBps?: number | null };
+  const daysByAttendant = new Map<string, Map<string, Day>>();
+  function settlementDay(id: string, date: string): Day {
+    const days = daysByAttendant.get(id) ?? new Map<string, Day>();
+    const found = days.get(date);
+    if (found) return found;
+    const day = { sales: [], ads: 0 };
+    days.set(date, day);
+    daysByAttendant.set(id, days);
+    return day;
+  }
   for (const sale of input.sales) {
     const row = rows.get(sale.attendantId); if (!row || !inside(sale.date)) continue;
     if (sale.status === 'pending') { row.pendingCount++; continue; }
     if (sale.status === 'rejected') { row.rejectedCount++; continue; }
-    row.count++; row.grossCents += sale.amountCents; row.gatewayFeeCents += sale.feeCents; row.gatewayCostCents += reportingGatewayCost(sale.amountCents); row.commissionCents += saleEarnings(sale);
+    row.count++; row.grossCents += sale.amountCents; row.gatewayFeeCents += sale.feeCents; row.gatewayCostCents += reportingGatewayCost(sale.amountCents);
+    settlementDay(sale.attendantId, sale.date).sales.push(sale);
     if (sale.teamMarginCents) marginsOnSales.set(sale.attendantId, (marginsOnSales.get(sale.attendantId) ?? 0) + sale.teamMarginCents);
   }
   for (const margin of input.teamMargins ?? []) {
@@ -80,6 +93,9 @@ export function financialReport(input: { gatewayWithdrawals?: GatewayTransfer[];
   for (const cost of input.costs) {
     const row = rows.get(cost.attendantId); if (!row || !inside(cost.date)) continue;
     row.adsCents += cost.adsCents; row.adjustmentsCents += cost.withdrawalFeeCents;
+    const day = settlementDay(cost.attendantId, cost.date);
+    day.ads += cost.adsCents;
+    day.adsCommissionBps ??= cost.adsCommissionBps;
   }
   for (const payout of input.payouts) {
     const row = rows.get(payout.attendantId);
@@ -91,22 +107,11 @@ export function financialReport(input: { gatewayWithdrawals?: GatewayTransfer[];
   for (const cost of input.partnerAds ?? []) if (inside(cost.date) && rows.get(cost.attendantId)?.accountKind === 'partner') ownAds.set(cost.attendantId, (ownAds.get(cost.attendantId) ?? 0) + cost.adsCents);
   for (const account of input.attendants) {
     const row = rows.get(account.id), rule = partnerTariffAt(account.partnerFeeRules).sharedAds;
-    if (!row || row.accountKind !== 'attendant' || !rule) continue;
-    const applicable = (item: { date: string; attendantId: string }) => item.attendantId === account.id && inside(item.date) && item.date >= rule.effectiveFrom;
-    const days = new Map<string, { sales: AdminSale[]; ads: number }>();
-    function day(date: string) {
-      const existing = days.get(date);
-      if (existing) return existing;
-      const value = { sales: [] as AdminSale[], ads: 0 };
-      days.set(date, value);
-      return value;
-    }
-    for (const sale of input.sales) if (sale.status === 'approved' && applicable(sale)) day(sale.date).sales.push(sale);
-    for (const cost of input.costs) if (applicable(cost)) day(cost.date).ads += cost.adsCents;
-    for (const { sales, ads } of days.values()) {
-      const { commission, adsDebit } = dailyCommission(sales, ads, 'attendant', rule);
-      row.commissionCents += commission - sales.reduce((sum, sale) => sum + saleEarnings(sale), 0);
-      row.adsDebitedCents += adsDebit - ads;
+    if (!row) continue;
+    for (const [date, { sales, ads, adsCommissionBps }] of daysByAttendant.get(account.id) ?? []) {
+      const { commission, adsDebit } = dailyCommission(sales, ads, row.accountKind, rule && date >= rule.effectiveFrom ? rule : undefined, adsCommissionBps);
+      row.commissionCents += commission;
+      row.adsDebitedCents += adsDebit;
     }
   }
   let partnerEarnings = 0, partnerChargedAds = 0, partnerOwnAds = 0;
@@ -114,7 +119,6 @@ export function financialReport(input: { gatewayWithdrawals?: GatewayTransfer[];
   for (const row of rows.values()) {
     row.businessWithdrawalFeeCents = row.withdrawalGatewayFeeCents - row.attendantWithdrawalFeeCents;
     const cashAds = row.accountKind === 'partner' ? 0 : row.adsCents;
-    row.adsDebitedCents += cashAds;
     const companyAds = cashAds - row.adsDebitedCents;
     // Partner ADS are reporting-only. Attendant ADS retain their existing debit. Payouts settle
     // an already accrued commission; subtracting them from profit again would double-count.

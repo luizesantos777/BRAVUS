@@ -322,8 +322,15 @@ for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: parceiro ca
 
   const scopedSales = await get<AdminSalesPage>(teamSales);
   assert.equal(scopedSales.total, 3);
+  assert.equal(scopedSales.teamMarginTotalCents, 1400);
   assert.ok(scopedSales.sales.every(row => row.attendantId === memberId && !('receiptDuplicates' in row) && !('gatewayCostCents' in row)));
-  assert.equal((await get<AdminSalesPage>(`${teamSales}?status=approved&attendantId=${memberId}`)).total, 3);
+  const filtered = await get<AdminSalesPage>(`${teamSales}?status=approved&attendantId=${memberId}`);
+  assert.equal(filtered.total, 3);
+  assert.equal(filtered.teamMarginTotalCents, 1400);
+  const nextPage = await get<AdminSalesPage>(`${teamSales}?attendantId=${memberId}&page=2`);
+  assert.deepEqual(nextPage.sales, []);
+  assert.equal(nextPage.teamMarginTotalCents, 1400);
+  assert.equal((await get<AdminSalesPage>(teamSales, otherPartner.token)).teamMarginTotalCents, 0);
   const teamReport = await get<PartnerAdminReport>(reports);
   assert.deepEqual(teamReport.attendants.map(row => row.attendantId), [memberId]);
   assert.equal(teamReport.totals.count, 2);
@@ -357,6 +364,8 @@ for (const driver of ['sqlite', 'libsql'] as const) test(`${driver}: parceiro ca
   assert.equal((await store.portal(partnerAuth)).finance.availableCents, 1000);
   await store.cancelSale(newSale.id, { note: 'Venda da equipe cancelada' });
   assert.equal((await store.portal(partnerAuth)).finance.availableCents, 400);
+  assert.equal((await get<AdminSalesPage>(teamSales)).teamMarginTotalCents, 400);
+  assert.equal((await get<AdminSalesPage>(`${teamSales}?status=rejected`)).teamMarginTotalCents, 0);
   await store.saveProfile(partnerAuth, { name: 'Parceiro da equipe', email: '', phone: '', pixType: 'email', pixKey: 'partner@example.test', pixOwner: 'Parceiro da equipe' });
   await assert.rejects(store.recordManualPayout({ attendantId: partner.id, amount: '5', note: 'Acima da margem' }, 'team-payout-too-high'), /saldo disponível/);
   await store.recordManualPayout({ attendantId: partner.id, amount: '4', note: 'Repasse da margem' }, 'team-payout-earned');

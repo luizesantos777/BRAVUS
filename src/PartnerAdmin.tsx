@@ -6,6 +6,7 @@ import AdminSales from './AdminSales.tsx';
 import { Brand } from './Brand.tsx';
 import PartnerTeam from './PartnerTeam.tsx';
 import PartnerTeamPayout from './PartnerTeamPayout.tsx';
+import PartnerTeamTransactions from './PartnerTeamTransactions.tsx';
 import { ApiError } from './client.ts';
 import type { PortalClient } from './client.ts';
 import { businessToday, dateLabel, money, payoutExpectedNet } from './domain.ts';
@@ -172,7 +173,9 @@ export default function PartnerAdmin({ client, partnerName, onBack }: { client: 
           </> : <p className="section-description">Nenhum custo registrado para sua equipe.</p>}
         </section>}
         {tab === 'payouts' && <>
-          <AdminBalances attendants={data.attendants} selected={payoutAttendant} select={setPayoutAttendant} team />
+          <AdminBalances attendants={data.attendants} selected={payoutAttendant} select={setPayoutAttendant} team>
+            <PartnerTeamTransactions key={payoutAttendant} client={client} attendantId={payoutAttendant} refreshKey={data} />
+          </AdminBalances>
           {selectedAttendant ? <PartnerTeamPayout key={selectedAttendant.id} client={client} attendant={selectedAttendant} refreshKey={teamRefresh} onPaid={refresh} notify={setNotice} />
             : data.attendants.length > 0 && <p className="section-description">Selecione um atendente para ver os dados PIX e dar baixa no repasse.</p>}
           <section className="panel">

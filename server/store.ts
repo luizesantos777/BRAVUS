@@ -498,7 +498,13 @@ export class PortalStore {
         if (attendantId) await scoped.requireTeamMember(team, attendantId);
         else await scoped.teamPartner(team);
       }
-      const total = Number((await database.prepare('SELECT COUNT(*) AS count FROM sales s ' + where).get(...args))!.count);
+      const tariffJoin = 'LEFT JOIN partner_team_sales tariff ON tariff.sale_id = s.id' + (team ? ' AND tariff.partner_id = ?' : '');
+      const saleArgs = team ? [team.id, ...args] : args;
+      const totals = team
+        ? await database.prepare(`SELECT COUNT(*) AS count, COALESCE(SUM(CASE WHEN s.status = 'approved' THEN tariff.margin_cents END), 0) AS margin
+          FROM sales s ${tariffJoin} ${where}`).get(...saleArgs)
+        : await database.prepare('SELECT COUNT(*) AS count FROM sales s ' + where).get(...args);
+      const total = Number(totals!.count);
       const gatewayCost = team ? '' : 's.gateway_cost_cents AS gatewayCostCents,';
       const sales = (await database.prepare(`SELECT s.id, s.attendant_id AS attendantId, a.name AS attendantName, a.account_kind AS accountKind, s.date, s.time, s.checkout_id AS checkoutId, s.checkout_name AS checkoutName, s.amount_cents AS amountCents, s.fee_cents AS feeCents, ${gatewayCost} s.attendant_fee_cents AS attendantFeeCents, s.commission_bps AS commissionBps, s.commission_mode AS commissionMode, s.commission_after_ads AS commissionAfterAds, s.note, s.receipt_id AS receiptId, s.created_at AS createdAt, s.status, s.review_note AS reviewNote, s.reviewed_at AS reviewedAt,
         tariff.team_fee_bps AS teamFeeBps, tariff.team_fixed_fee_cents AS teamFixedFeeCents,
@@ -506,8 +512,8 @@ export class PortalStore {
         tariff.margin_cents AS teamMarginCents, tariff.full_tariff AS teamPaysFullTariff,
         (SELECT e.created_at FROM audit_events e WHERE e.target_id = s.id AND e.action = 'sale.cancelled' LIMIT 1) AS cancelledAt
         FROM sales s JOIN attendants a ON a.id = s.attendant_id
-        LEFT JOIN partner_team_sales tariff ON tariff.sale_id = s.id
-        ${where} ORDER BY s.created_at DESC, s.id LIMIT ? OFFSET ?`).all(...args, pageSize, (page - 1) * pageSize)) as unknown as AdminSale[];
+        ${tariffJoin}
+        ${where} ORDER BY s.created_at DESC, s.id LIMIT ? OFFSET ?`).all(...saleArgs, pageSize, (page - 1) * pageSize)) as unknown as AdminSale[];
       // The compact expression index narrows candidates; the full bytes must also
       // match. Names, amounts, MIME labels and image prefixes alone never flag a sale.
       if (sales.length && !team) {
@@ -529,7 +535,7 @@ export class PortalStore {
         }
         for (const sale of sales) if (groups.has(sale.id)) sale.receiptDuplicates = groups.get(sale.id);
       }
-      return { sales, total, page, pageSize };
+      return { sales, total, page, pageSize, ...(team && { teamMarginTotalCents: Number(totals!.margin) }) };
     }, 'read');
   }
   async reviewSale(id: string, input: unknown, actor = systemActor) {

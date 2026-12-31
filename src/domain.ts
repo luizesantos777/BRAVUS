@@ -24,7 +24,7 @@ export interface Sale { id: string; date: string; time: string; checkoutId: stri
 export function saleStatusLabel(sale: Pick<Sale, 'status' | 'cancelledAt'>) { return sale.cancelledAt ? 'Cancelada' : saleStatusLabels[sale.status]; }
 export interface ReceiptDuplicates { total: number; matches: (Pick<Sale, 'id' | 'date' | 'time' | 'amountCents' | 'status' | 'cancelledAt'> & { attendantName: string })[] }
 export interface AdminSale extends Sale { attendantId: string; attendantName: string; accountKind?: AccountKind; gatewayCostCents?: number | null; teamFeeBps?: number | null; teamFixedFeeCents?: number | null; teamBaseFeeBps?: number | null; teamBaseFixedFeeCents?: number | null; teamMarginCents?: number | null; teamPaysFullTariff?: number | null; receiptDuplicates?: ReceiptDuplicates }
-export interface AdminSalesPage { sales: AdminSale[]; total: number; page: number; pageSize: number }
+export interface AdminSalesPage { sales: AdminSale[]; total: number; page: number; pageSize: number; teamMarginTotalCents?: number }
 export interface AdminCost extends DailyCost { attendantId: string; attendantName: string }
 export interface DailyCost { date: string; adsCents: number; withdrawalFeeCents: number; adsCommissionBps?: number | null }
 export interface PartnerAdsCost { date: string; adsCents: number }

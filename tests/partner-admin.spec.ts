@@ -53,6 +53,16 @@ test('parceiro administra somente seus atendentes no painel da equipe', async ({
   await expect(page.getByRole('row', { name: /Atendente da minha equipe/ })).toContainText('10,00');
   await navigation.getByRole('button', { name: 'Repasses', exact: true }).click();
   await expect(page.locator('.attendant-balance')).toHaveCount(1);
+  const transactions = page.getByRole('region', { name: 'Transações da equipe', exact: true });
+  await expect(transactions.getByText('Ganho total do parceiro')).toBeVisible();
+  await expect(transactions.locator('.team-transactions-total')).toContainText('28,47');
+  const transaction = transactions.getByRole('row', { name: /Atendente da minha equipe/ });
+  await expect(transaction).toContainText('219,00');
+  await expect(transaction).toContainText('28,47');
+  await expect(transaction).toContainText('Aprovada');
+  await page.getByLabel('Atendente dos saldos').selectOption('');
+  await expect(transactions.locator('.team-transactions-total')).toContainText('28,47');
+  await page.getByLabel('Atendente dos saldos').selectOption(portal.profile.id);
   await expect(page.getByLabel('Chave PIX · E-mail')).toHaveValue('quipe-pix@example.test');
   await expect(page.getByRole('button', { name: 'Copiar chave PIX' })).toBeVisible();
   await expect(page.getByText('Titular do atendente', { exact: true })).toBeVisible();

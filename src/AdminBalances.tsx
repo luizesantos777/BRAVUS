@@ -1,9 +1,10 @@
+import type { ReactNode } from 'react';
 import { partnerGatewayCostLabel } from './partner-business.ts';
 import PartnerAdsNotice from './PartnerAdsNotice.tsx';
 import { money, partnerTariffAt, partnerTariffLabel, dateLabel } from './domain.ts';
 import type { PartnerAdminAttendant } from './partner-admin-domain.ts';
 
-export default function AdminBalances({ attendants, selected, select, team = false }: { attendants: PartnerAdminAttendant[]; selected: string; select: (id: string) => void; team?: boolean }) {
+export default function AdminBalances({ attendants, selected, select, team = false, children }: { attendants: PartnerAdminAttendant[]; selected: string; select: (id: string) => void; team?: boolean; children?: ReactNode }) {
   const shown = attendants.filter(item => !selected || item.id === selected);
   return <section className="panel admin-balances">
     <div className="admin-heading"><div><h2>{team ? 'Faturamento e saldo por atendente' : 'Faturamento, lucro e saldo por conta'}</h2><p>{team ? 'Todo o histórico da sua equipe, incluindo acessos revogados.' : 'Todo o histórico de atendentes e parceiros, incluindo acessos revogados.'}</p></div></div>
@@ -37,5 +38,6 @@ export default function AdminBalances({ attendants, selected, select, team = fal
       {item.finance.availableCents < 0 && <p>O saldo ficou negativo após os custos e pagamentos registrados. Confira as vendas, os custos e os repasses.</p>}
     </article>)}</div>
     {!shown.length && <p className="section-description">Nenhum atendente encontrado.</p>}
+    {children}
   </section>;
 }
